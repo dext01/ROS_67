@@ -1,0 +1,13 @@
+lane_control:
+  ros__parameters:
+    # HSV OpenCV: H 0..179, S/V 0..255
+    yellow_low: [15, 85, 95]
+    yellow_high: [40, 255, 255]
+    white_low: [0, 0, 165]
+    white_high: [179, 62, 255]
+    # Expected spacing between tapes at y = 0.75 of the frame, as a width fraction.
+    lane_width_fraction: 0.58
+    kp: 1.4
+    kd: 0.05
+    target_speed: 0.14
+    max_turn: 1.0

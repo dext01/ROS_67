@@ -1,0 +1,16 @@
+name: ROS 2 tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: osrf/ros:lyrical-desktop-full@sha256:e6b1cb530b65588279681db53784e264ce5cf83f2cc33e689d27d6024d7f3ebe
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test autorace_67
+        shell: bash
+        run: |
+          source /opt/ros/lyrical/setup.bash
+          colcon build --packages-select autorace_67
+          source install/setup.bash
+          colcon test --packages-select autorace_67 --event-handlers console_direct+
+          colcon test-result --verbose
