@@ -4,17 +4,34 @@
 
 ## Результаты
 
-В Gazebo проверили четыре расстановки. Лучший результат по телеметрии — **19 из 50**. Во всех попытках робот стартовал на зелёный, остановился в зоне с бонусом за время и прошёл обе неровности. Два заезда прошли зигзаг. Все четыре закончились у стройки. [Баллы по расстановкам и траектории](evidence/gazebo/2026-12-11/README.md)
+После исправления переходов на стройке все четыре расстановки дали **50 из 50 по телеметрии Gazebo**. Полный круг занял 196–199 с по времени симуляции. Версии контроллера и траектории указаны для каждой попытки. [Заезды после исправления](evidence/gazebo/2026-12-11-construction/README.md) · [Исходные четыре попытки](evidence/gazebo/2026-12-11/README.md)
 
 ## Запуск
 
-Подключите ROS 2 Lyrical и собранный workspace `my_robot` на ревизии `6422b6f069e86c0125b67d6358e99c36fb731168`. Из корня этого репозитория установите зависимости и соберите пакет. [Симулятор AutoRace 2026](https://github.com/virusapex/my_robot/tree/6422b6f069e86c0125b67d6358e99c36fb731168)
+### Сборка
+
+На Linux с ROS 2 Lyrical и Gazebo Jetty соберите учебный симулятор один раз. Заезды записаны на указанной ревизии. [Симулятор AutoRace 2026](https://github.com/virusapex/my_robot/tree/6422b6f069e86c0125b67d6358e99c36fb731168)
 
 ```bash
+source /opt/ros/lyrical/setup.bash
+mkdir -p ~/autorace-sim/src
+git clone --branch competition https://github.com/virusapex/my_robot.git ~/autorace-sim/src/my_robot
+git -C ~/autorace-sim/src/my_robot checkout 6422b6f069e86c0125b67d6358e99c36fb731168
+cd ~/autorace-sim
+rosdep install --from-paths src --ignore-src -r -y
+colcon build --symlink-install
+```
+
+Перейдите в корень `ROS_67` и соберите контроллер.
+
+```bash
+source ~/autorace-sim/install/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install --packages-select autorace_67
 source install/setup.bash
 ```
+
+### Симулятор
 
 На одном компьютере можно выставить `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`. Если запускаете Gazebo и ROS внутри одного контейнера Docker Desktop, используйте `--network none --shm-size 1g` и задайте следующие переменные во всех терминалах контейнера. На них проверены четыре заезда. [Замер доставки камеры](evidence/gazebo/2026-12-11/README.md#камера)
 
@@ -32,19 +49,26 @@ ros2 launch autorace_67 robocar_lane.launch.py sim:=true
 Заезд по станциям без окон Gazebo и RViz:
 
 ```bash
-ros2 launch autorace_67 robocar_lane.launch.py race:=true sim:=true rviz:=false gz_args:='-r -s --headless-rendering autorace_2026.sdf'
+ros2 launch autorace_67 robocar_lane.launch.py race:=true sim:=true rviz:=false gz_args:='-r -s -z 600 --headless-rendering autorace_2026.sdf'
 ```
 
 Если мир уже открыт, замените `sim:=true` на `use_sim_time:=true`. Для отдельного файла настроек добавьте `params_file:=/путь/к/lane.yaml`.
 
-В режиме заезда разрешите движение на красном. Команды пульта выполняются только в симуляторе.
+### Попытка
+
+В соседнем терминале подключите те же окружения и настройки ROS. В симуляторе выставьте расстановку и запустите цикл светофора после разрешения движения.
 
 ```bash
+ros2 run referee_console sim_track_control layout --first left --occupied right
+ros2 run referee_console sim_track_control gate close
+ros2 run referee_console sim_track_control light red
 ros2 service call /lane_control/enable std_srvs/srv/SetBool '{data: true}'
 ros2 run referee_console sim_track_control light cycle
 ```
 
-Для ручного останова передайте `{data: false}`. Текущая стадия заезда публикуется на `/lane_control/stage`. Для новой попытки верните машину в стартовый створ и перезапустите контроллер. Расстановку можно задать через `ros2 run referee_console sim_track_control layout --first left --occupied right`.
+Меняйте `left` и `right` независимо для каждой из четырёх расстановок. Когда робот остановится у шлагбаума, выждите 3–4 секунды и откройте стрелу командой `ros2 run referee_console sim_track_control gate open`.
+
+Стадию заезда можно читать через `ros2 topic echo /lane_control/stage`. Для ручного останова передайте сервису `{data: false}`. Для следующей попытки перезапустите симулятор и контроллер со стартовой позиции.
 
 ## Как устроено управление
 
@@ -59,7 +83,7 @@ flowchart LR
 
 В Gazebo контроллер проецирует жёлтую и белую ленты на плоскость дороги и компенсирует тангаж по IMU. На физическом роботе по умолчанию используется разметка в нижней части кадра. PD-регулятор работает с `kp=1.4` и `kd=0.05`. Скорость на стартовой прямой задана до 0,26 м/с, на учебном участке — до 0,14 м/с. [Настройки](src/autorace_67/config/lane.yaml)
 
-Контроллер следит за возрастом данных. Кадр, скан или одометрия заезда старше 0,4 с вызывают защитный останов. При препятствии ближе 0,35 м в переднем секторе ±30° узел также посылает нулевую скорость. После останова нужно повторно разрешить движение.
+Кадр, скан или одометрия заезда старше 0,4 с вызывают защитный останов. Базовый порог препятствия — 0,35 м в переднем секторе ±30°. На стройке в Gazebo, после локализации по блокам, контроллер проверяет, попадают ли точки лидара в габарит шасси и колёс на текущей траектории. После защитного останова нужно повторно разрешить движение.
 
 | Участок | Код |
 | --- | --- |
