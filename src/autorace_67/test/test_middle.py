@@ -4,7 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-from autorace_67.middle import MiddleSection, local, parking_cells, wrap
+from autorace_67.control import scan_fault
+from autorace_67.middle import MiddleSection, local, parking_axis, parking_cells, world, wrap
 
 
 HFOV = np.deg2rad(115)
@@ -65,6 +66,28 @@ def test_three_observed_blocks_in_both_layouts(first):
     assert all(.21 < gap < 1. for gap in min_gaps)
 
 
+
+@pytest.mark.parametrize('first', [1, -1])
+def test_close_blocks_with_odometry_offset_and_front_watchdog(first):
+    road = (5.0, 2.0, 0.18)
+    boxes = [world(road, x, first * side * 0.188)
+             for x, side in [(0.0, 1), (0.49, -1), (0.98, 1)]]
+    controller = MiddleSection(scan_x=-0.13, construction_slots=(-1.23, -0.74, -0.25))
+    controller.road = (4.4, 1.6, 0.06)
+    pose = (*world(road, -0.8, 0.0), road[2])
+    for i in range(800):
+        image, _ = environment(pose, boxes=boxes)
+        lidar_pose = (*world(pose, -0.13, 0.0), pose[2])
+        _, ranges = environment(lidar_pose, boxes=boxes)
+        stage, v, w, _ = controller.step(image, ranges, -pi, INC, pose, 0.0,
+                                         i * 0.08, (0.12, 0.0))
+        assert scan_fault(ranges, -pi, INC, 0.05, 12.0) is None, (stage, pose)
+        if stage == 'parking_search':
+            break
+        pose = advance(pose, v, w)
+    assert controller.blocks == 3, (stage, pose)
+
+
 CELLS = [(1.0, .66), (1.54, .66)]
 
 
@@ -117,3 +140,35 @@ def test_reverse_waits_for_clear_rear_scan():
     assert section.step(img, scan, -pi, INC, pose, 0., .1, None)[1:3] == (0., 0.)
     scan[:3] = np.inf
     assert section.step(img, scan, -pi, INC, pose, 0., .2, None)[1] < 0.
+
+
+def test_clipped_far_bay_recovers_both_centres_for_lidar_confirmation():
+    far_bay = (0.92, 0.80)
+    frame, _ = environment((0.0, 0.0, 0.0), cells=[far_bay])
+    assert np.any(frame[:, 0])
+    centres = parking_cells(frame, HFOV, 0.0, 0.0, allow_clipped_pair=True)
+    assert len(centres) == 2
+    assert centres[1] == pytest.approx(far_bay, abs=0.06)
+    assert centres[0] == pytest.approx((0.38, 0.80), abs=0.06)
+
+
+@pytest.mark.parametrize('offset', [-0.12, 0.12])
+def test_parking_axis_recovers_centre_and_heading_with_one_visible_border(offset):
+    frame = np.zeros((480, 640, 3), np.uint8)
+    yaw = 0.14
+    pitch = 0.20
+    xy = []
+    for x, y in [(0.01, -0.265), (0.50, -0.265), (0.50, 0.265), (0.01, 0.265)]:
+        ahead = x * cos(yaw) - y * sin(yaw) - 0.065
+        side = offset + x * sin(yaw) + y * cos(yaw) + 0.00567
+        depth = cos(pitch) * ahead + sin(pitch) * 0.103
+        assert depth != 0
+        # The nearest edge is behind the camera. Clip it at the image bottom.
+        if depth <= 0.008:
+            ahead = 0.015
+            depth = cos(pitch) * ahead + sin(pitch) * 0.103
+        vertical = cos(pitch) * 0.103 - sin(pitch) * ahead
+        xy.append((round(320 - F * side / depth), round(240 + F * vertical / depth)))
+    cv2.fillConvexPoly(frame, np.asarray(xy, np.int32), (100, 67, 25))
+    result = parking_axis(frame, HFOV, pitch, 0.065)
+    assert result == pytest.approx((offset, yaw), abs=0.07)
