@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from autorace_67.control import scan_fault
-from autorace_67.middle import MiddleSection, local, parking_cells, world, wrap
+from autorace_67.middle import MiddleSection, local, parking_axis, parking_cells, world, wrap
 
 
 HFOV = np.deg2rad(115)
@@ -150,3 +150,25 @@ def test_clipped_far_bay_recovers_both_centres_for_lidar_confirmation():
     assert len(centres) == 2
     assert centres[1] == pytest.approx(far_bay, abs=0.06)
     assert centres[0] == pytest.approx((0.38, 0.80), abs=0.06)
+
+
+@pytest.mark.parametrize('offset', [-0.12, 0.12])
+def test_parking_axis_recovers_centre_and_heading_with_one_visible_border(offset):
+    frame = np.zeros((480, 640, 3), np.uint8)
+    yaw = 0.14
+    pitch = 0.20
+    xy = []
+    for x, y in [(0.01, -0.265), (0.50, -0.265), (0.50, 0.265), (0.01, 0.265)]:
+        ahead = x * cos(yaw) - y * sin(yaw) - 0.065
+        side = offset + x * sin(yaw) + y * cos(yaw) + 0.00567
+        depth = cos(pitch) * ahead + sin(pitch) * 0.103
+        assert depth != 0
+        # The nearest edge is behind the camera. Clip it at the image bottom.
+        if depth <= 0.008:
+            ahead = 0.015
+            depth = cos(pitch) * ahead + sin(pitch) * 0.103
+        vertical = cos(pitch) * 0.103 - sin(pitch) * ahead
+        xy.append((round(320 - F * side / depth), round(240 + F * vertical / depth)))
+    cv2.fillConvexPoly(frame, np.asarray(xy, np.int32), (100, 67, 25))
+    result = parking_axis(frame, HFOV, pitch, 0.065)
+    assert result == pytest.approx((offset, yaw), abs=0.07)

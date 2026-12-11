@@ -171,6 +171,63 @@ def parking_cells(frame, hfov, pitch, camera_x, *, allow_clipped_pair=False):
     return cells
 
 
+def parking_axis(frame, hfov, pitch, camera_x):
+    """Estimate the bay centre and direction from its painted blue floor."""
+    height, width = frame.shape[:2]
+    focal = width / (2 * tan(hfov / 2))
+    forward = np.linspace(0.14, 0.43, 21)
+    lateral = np.linspace(-0.65, 0.65, 261)
+    along = forward[:, None] - camera_x
+    depth = cos(pitch) * along + sin(pitch) * 0.103
+    px = width / 2 - focal * (lateral[None, :] + 0.00567) / depth
+    py = height / 2 + focal * (cos(pitch) * 0.103 - sin(pitch) * along) / depth
+    py = np.broadcast_to(py, px.shape)
+    image = cv2.remap(frame, px.astype(np.float32), py.astype(np.float32), cv2.INTER_NEAREST)
+    colour = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(colour, (90, 95, 65), (133, 255, 255))
+    visible = (px >= 1) & (px < width - 1) & (py >= 1) & (py < height - 1)
+    borders = ([], [])
+    for distance, row, viewed in zip(forward, mask, visible):
+        edges = np.flatnonzero(np.diff(np.r_[False, row != 0, False]))
+        for lo, hi in zip(edges[::2], edges[1::2]):
+            if not (hi - lo > 15 and lateral[lo] < 0.04 and lateral[hi - 1] > -0.04):
+                continue
+            if lo > 0 and viewed[lo - 1]:
+                borders[0].append((distance, lateral[lo]))
+            if hi < len(lateral) and viewed[hi]:
+                borders[1].append((distance, lateral[hi - 1]))
+            break
+
+    estimates = []
+    for side, points in zip((-1, 1), borders):
+        if len(points) < 6:
+            continue
+        x, y = np.asarray(points).T
+        best = np.zeros(len(x), dtype=bool)
+        for i in range(len(x) - 5):
+            for j in range(i + 5, len(x)):
+                slope = (y[j] - y[i]) / (x[j] - x[i])
+                if abs(slope) > 0.50:
+                    continue
+                agrees = np.abs(y - (y[i] + slope * (x - x[i]))) < 0.015
+                if np.count_nonzero(agrees) > np.count_nonzero(best):
+                    best = agrees
+        if np.count_nonzero(best) < 6:
+            continue
+        slope, intercept = np.polyfit(x[best], y[best], 1)
+        offset = intercept - side * 0.265
+        if abs(offset) < 0.24:
+            estimates.append((float(offset), float(slope), int(best.sum())))
+    if not estimates:
+        return None
+    if len(estimates) == 2 and abs(estimates[0][0] - estimates[1][0]) < 0.07:
+        offset = (estimates[0][0] + estimates[1][0]) / 2
+        slope = (estimates[0][1] + estimates[1][1]) / 2
+    else:
+        offset, slope, _ = max(estimates, key=lambda fit: fit[2])
+    return offset, atan2(slope, 1.0)
+
+
 class MiddleSection:
     def __init__(self, hfov_deg=115., camera_pitch_deg=0., camera_x=0., scan_x=0.,
                  construction_slots=()):
@@ -201,6 +258,8 @@ class MiddleSection:
         self.free_choice = None
         self.hold_since = None
         self.hold_pose = None
+        self.parking_axis_world = None
+        self.parking_depth_anchor = None
         self.last_time = None
 
     def step(self, frame, ranges, angle_min, increment, pose, speed_mps, now_s, lane_cmd):
@@ -378,6 +437,7 @@ class MiddleSection:
             road_pose = (*pose[:2], self.heading)
             along, _ = local(road_pose, choice)
             self.mouth = world(road_pose, along, 0.)
+            self.parking_depth_anchor = choice
             self.stage = 'parking_align'
         if self.stage == 'parking_align':
             x, y = local(pose, self.mouth)
@@ -392,14 +452,36 @@ class MiddleSection:
                 return turn(pose, h)
             self.stage = 'parking_enter'
         if self.stage == 'parking_enter':
-            dx, dy = local(pose, self.free_choice)
-            if hypot(dx, dy) > 0.035:
+            target = self.free_choice
+            if self.construction_slots:
+                axis = parking_axis(frame, self.hfov, self.pitch, self.camera_x)
+                if axis is not None and abs(wrap(pose[2] + axis[1] - self.heading - pi / 2)) < 0.35:
+                    origin = world(pose, 0., axis[0])
+                    self.parking_axis_world = (*origin, pose[2] + axis[1])
+                if self.parking_axis_world is not None:
+                    depth, _ = local(self.parking_axis_world, self.parking_depth_anchor)
+                    target = world(self.parking_axis_world, depth, 0.)
+                    self.free_choice = target
+            dx, dy = local(pose, target)
+            if self.parking_axis_world is not None:
+                depth, offset = local(self.parking_axis_world, pose)
+                remaining = local(self.parking_axis_world, target)[0] - depth
+                heading = wrap(self.parking_axis_world[2] - pose[2]) - atan2(offset, 0.30)
+                if remaining > 0.037:
+                    if not scan.clear(0., 0.33, min(remaining + 0.10, 0.30)):
+                        return 0., 0.
+                    speed = min(0.12, max(0.035, remaining * 0.65))
+                    return speed, float(np.clip(2.6 * heading, -0.72, 0.72))
+                if abs(wrap(self.parking_axis_world[2] - pose[2])) > 0.045:
+                    return turn(pose, self.parking_axis_world[2])
+            elif hypot(dx, dy) > 0.035:
                 if dx < 0 or not scan.clear(atan2(dy, dx), 0.30, min(hypot(dx, dy)+0.05, 0.30)):
                     return 0., 0.
-                return steer(pose, self.free_choice)
+                return steer(pose, target)
             self.stage = 'parking_hold'
         if self.stage == 'parking_hold':
-            if hypot(*local(pose, self.free_choice)) > 0.06:
+            tolerance = 0.09 if self.parking_axis_world is not None else 0.06
+            if hypot(*local(pose, self.free_choice)) > tolerance:
                 self.stage = 'parking_enter'
                 self.hold_since = None
                 return 0., 0.
