@@ -287,7 +287,10 @@ class MiddleSection:
             self.target_y = -self.side * 0.165
             car_x, car_y = local(self.road, pose)
             if self.blocks and x - car_x < 0.42:
-                between_boxes = (self.box[0] + x) / 2 + 0.15
+                # Leave a larger fore-aft gap before swinging the longer rear
+                # of the chassis past the second block.
+                rear_clearance = 0.19 if self.blocks == 2 else 0.15
+                between_boxes = (self.box[0] + x) / 2 + rear_clearance
                 # Aim past the midpoint so the rear-mounted lidar clears the previous box.
                 self.shift_heading = self.road[2] + atan2(
                     self.target_y - car_y, between_boxes - car_x)
