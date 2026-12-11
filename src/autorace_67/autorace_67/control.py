@@ -1,4 +1,4 @@
-from math import cos, isfinite, pi
+from math import atan2, cos, isfinite, pi, sin, tan
 
 import cv2
 import numpy as np
@@ -74,3 +74,59 @@ def scan_fault(ranges, angle_min, increment, range_min, range_max):
 def velocity(error, derivative, kp, kd, speed, max_turn):
     turn = float(np.clip(kp * error + kd * derivative, -max_turn, max_turn))
     return speed * (1 - 0.5 * abs(turn) / max_turn), turn
+
+
+class GroundLane:
+    """Follow the lane on the ground plane using calibrated camera extrinsics."""
+
+    def __init__(self, pitch, camera_x, camera_y=-0.00567, hfov=115 * pi / 180):
+        self.pitch = pitch
+        self.camera_x = camera_x
+        self.camera_y = camera_y
+        self.hfov = hfov
+        self.forward = np.linspace(0.29, 0.60, 17)
+        self.lateral = np.linspace(0.78, -0.78, 313)
+        self.maps = None
+        self.projection = None
+
+    def _maps(self, shape, pitch):
+        height, width = shape
+        f = width / (2 * tan(self.hfov / 2))
+        along = self.forward[:, None] - self.camera_x
+        depth = cos(pitch) * along + sin(pitch) * 0.103
+        down = cos(pitch) * 0.103 - sin(pitch) * along
+        u = width / 2 - f * (self.lateral[None, :] - self.camera_y) / depth
+        v = height / 2 + f * down / depth
+        return u.astype(np.float32), np.broadcast_to(v, u.shape).astype(np.float32)
+
+    def _tapes(self, row):
+        transitions = np.flatnonzero(np.diff(np.r_[False, row != 0, False]))
+        return [float((self.lateral[lo] + self.lateral[hi - 1]) / 2)
+                for lo, hi in zip(transitions[::2], transitions[1::2])
+                if 2 <= hi - lo <= 22 and lo > 0 and hi < len(row)]
+
+    def error(self, frame, yellow, white, body_pitch=0.0):
+        projection = (frame.shape[:2], round(self.pitch + body_pitch, 2))
+        if projection != self.projection:
+            self.projection = projection
+            self.maps = self._maps(*projection)
+        ground = cv2.remap(frame, *self.maps, cv2.INTER_NEAREST)
+        hsv = cv2.cvtColor(ground, cv2.COLOR_BGR2HSV)
+        ys, ws = cv2.inRange(hsv, *yellow), cv2.inRange(hsv, *white)
+        hits = [(self._tapes(y), self._tapes(w)) for y, w in zip(ys, ws)]
+        pairs = []
+        for i, (left, right) in enumerate(hits):
+            candidates = [(a, b) for a in left for b in right if 0.30 <= a - b <= 0.82]
+            if candidates:
+                a, b = min(candidates, key=lambda p: abs(sum(p) / 2) + 0.35 * abs(p[0] - p[1] - 0.55))
+                pairs.append((i, (a + b) / 2))
+        if len(pairs) >= 3:
+            near = pairs[:9]
+        else:
+            near = [(i, left[0] - 0.30 if left else right[0] + 0.30)
+                    for i, (left, right) in enumerate(hits) if len(left) + len(right) == 1]
+            near = near[:9]
+        if len(near) < 2:
+            return None
+        heading = np.median([atan2(y, self.forward[i]) for i, y in near])
+        return float(np.clip(heading, -1.0, 1.0))

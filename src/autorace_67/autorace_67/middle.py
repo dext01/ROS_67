@@ -122,7 +122,8 @@ def parking_cells(frame, hfov, pitch, camera_x):
 
 
 class MiddleSection:
-    def __init__(self, hfov_deg=115., camera_pitch_deg=0., camera_x=0., scan_x=0.):
+    def __init__(self, hfov_deg=115., camera_pitch_deg=0., camera_x=0., scan_x=0.,
+                 construction_slots=()):
         if not (0 < hfov_deg < 175 and abs(camera_pitch_deg) < 45
                 and isfinite(camera_x) and isfinite(scan_x)):
             raise ValueError('Invalid camera or lidar calibration')
@@ -130,6 +131,12 @@ class MiddleSection:
         self.pitch = np.deg2rad(camera_pitch_deg)
         self.camera_x = camera_x
         self.scan_x = scan_x
+        self.construction_slots = tuple(construction_slots)
+        if self.construction_slots and (
+            len(self.construction_slots) != 3 or not all(map(isfinite, self.construction_slots))
+            or sorted(self.construction_slots) != list(self.construction_slots)
+        ):
+            raise ValueError('Expected three ordered construction slots')
         self.stage = 'construction_search'
         self.blocks = 0
         self.side = None
@@ -164,13 +171,36 @@ class MiddleSection:
             command = self.parking(frame, scan, pose, speed_mps, now_s, lane)
         return self.stage, *command, self.stage == 'middle_done'
 
+    def block_in_slot(self, scan, pose):
+        x0, y0 = local(self.road, pose)
+        angle = pose[2] - self.road[2]
+        x = x0 + cos(angle) * scan.xy[:, 0] - sin(angle) * scan.xy[:, 1]
+        y = y0 + sin(angle) * scan.xy[:, 0] + cos(angle) * scan.xy[:, 1]
+        slot = self.construction_slots[self.blocks]
+        aligned = (np.abs(x - slot) < 0.12) & (np.abs(y) < 0.30)
+        sides = [y[aligned & (sign * y > 0.07)] for sign in (-1, 1)]
+        if (len(sides[0]) >= 3) == (len(sides[1]) >= 3):
+            return None
+        points = max(sides, key=len)
+        return world(self.road, slot, float(np.clip(np.median(points), -0.21, 0.21)))
+
     def construction(self, frame, scan, pose, lane):
         if self.stage == 'construction_search':
-            observed, hit = block(frame, scan, self.hfov, self.camera_x)
-            if hit is None:
-                self.matches = 0
-                return (0., 0.) if observed else lane
-            centre = world(pose, *hit)
+            if self.road is not None and self.construction_slots:
+                centre = self.block_in_slot(scan, pose)
+                if centre is None:
+                    self.matches = 0
+                    x, _ = local(self.road, pose)
+                    if self.construction_slots[self.blocks] - x < 0.37:
+                        return 0., 0.
+                    return min(lane[0], 0.10), lane[1]
+            else:
+                observed, hit = block(frame, scan, self.hfov, self.camera_x)
+                if hit is None:
+                    self.matches = 0
+                    # Continue along the lane to bring a distant panel into scan range.
+                    return (min(lane[0], 0.10), lane[1]) if observed else lane
+                centre = world(pose, *hit)
             if self.candidate is None or hypot(centre[0]-self.candidate[0],
                                                centre[1]-self.candidate[1]) > 0.12:
                 self.matches = 0
@@ -188,10 +218,19 @@ class MiddleSection:
             self.side = 1 if y > 0 else -1
             self.box = x, y
             self.target_y = -self.side * 0.165
-            self.stage = 'construction_bypass'
+            self.shift_x, _ = local(self.road, pose)
+            self.stage = ('construction_shift' if self.blocks and x - self.shift_x < 0.42
+                          else 'construction_bypass')
             self.seen_flank = False
 
         x, y = local(self.road, pose)
+        if self.stage == 'construction_shift':
+            # The next box may already face the car. Change sides between boxes
+            # before driving forwards into the lidar's protected sector.
+            if abs(y - self.target_y) > 0.035:
+                return steer(pose, world(self.road, self.shift_x, self.target_y))
+            self.stage = 'construction_bypass'
+
         bx, by = self.box
         # Confirm the same object on our flank while the base passes it.
         predicted = local(pose, world(self.road, bx, by))

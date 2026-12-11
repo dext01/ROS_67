@@ -1,4 +1,4 @@
-from math import isfinite, pi
+from math import asin, isfinite, pi, radians
 
 from cv_bridge import CvBridge, CvBridgeError
 import cv2
@@ -9,11 +9,11 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from sensor_msgs.msg import Image, LaserScan
+from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
-from autorace_67.control import lane_error, scan_fault, velocity
+from autorace_67.control import GroundLane, lane_error, scan_fault, velocity
 from autorace_67.end import EndSection
 from autorace_67.middle import MiddleSection
 from autorace_67.race import Race, Travel
@@ -40,6 +40,14 @@ class LaneControl(Node):
             'scan_yaw', pi if self.get_parameter('use_sim_time').value else 0.0).value
         if not isfinite(self.scan_yaw):
             raise ValueError('Invalid scan yaw')
+        self.camera_pitch = self.declare_parameter('camera_pitch_deg', 11.4591559).value
+        self.camera_x = self.declare_parameter('camera_x', 0.065).value
+        self.ground_lane = (
+            GroundLane(radians(self.camera_pitch), self.camera_x)
+            if self.declare_parameter('ground_lane', self.get_parameter('use_sim_time').value).value
+            else None
+        )
+        self.imu_pitch = None
         self.race = None
         self.travel = Travel()
         self.frame_valid = False
@@ -53,14 +61,18 @@ class LaneControl(Node):
                     if self.get_parameter('use_sim_time').value else [0.50, 0.02, 0.99, 0.62]).value,
                     sprint_mps=self.declare_parameter('sprint_mps', 0.26).value,
                     brake_lead_m=self.declare_parameter('brake_lead_m', 0.08).value),
-                MiddleSection(camera_pitch_deg=self.declare_parameter(
-                    'camera_pitch_deg', 11.4591559).value,
-                    camera_x=self.declare_parameter('camera_x', 0.065).value,
-                    scan_x=self.declare_parameter('scan_x', -0.13).value),
+                MiddleSection(camera_pitch_deg=self.camera_pitch,
+                    camera_x=self.camera_x,
+                    scan_x=self.declare_parameter('scan_x', -0.13).value,
+                    construction_slots=self.declare_parameter(
+                        'construction_slots', [-1.23, -0.74, -0.25]).value
+                    if self.get_parameter('use_sim_time').value else ()),
                 EndSection(stop_line_y=self.declare_parameter('stop_line_y', 0.63).value,
                            finish_y=self.declare_parameter('finish_y', 0.56).value,
                            finish_min_m=self.declare_parameter('finish_min_m', 0.85).value,
-                           finish_roll_m=self.declare_parameter('finish_roll_m', 0.40).value))
+                           finish_roll_m=self.declare_parameter('finish_roll_m', 0.40).value),
+                construction_after_m=self.declare_parameter('construction_after_m', 7.8).value,
+                construction_lateral_m=self.declare_parameter('construction_lateral_m', 3.46).value)
             self.stage_pub = self.create_publisher(String, '~/stage', 10)
             self.reported_stage = None
         self.enabled = False
@@ -74,6 +86,8 @@ class LaneControl(Node):
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 1)
         self.create_subscription(Image, '/camera/image_raw', self.image, qos)
         self.create_subscription(LaserScan, '/scan', self.scan, qos)
+        if self.ground_lane:
+            self.create_subscription(Imu, '/imu', self.imu, qos)
         if self.race_mode:
             self.create_subscription(Odometry, '/odom', self.odom, qos)
         self.create_service(SetBool, '~/enable', self.enable)
@@ -99,7 +113,11 @@ class LaneControl(Node):
             frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
             self.frame_valid = (frame.size > 0 and (not self.race_mode or
                                 cv2.meanStdDev(frame)[1].max() > 2.0))
-            error = lane_error(frame, self.yellow, self.white, self.width)
+            pitch = 0.0
+            if self.imu_pitch and abs(stamp - self.imu_pitch[0]) <= 200_000_000:
+                pitch = self.imu_pitch[1]
+            error = (self.ground_lane.error(frame, self.yellow, self.white, pitch) if self.ground_lane
+                     else lane_error(frame, self.yellow, self.white, self.width))
         except (CvBridgeError, cv2.error, ValueError, TypeError):
             self.frame_valid = False
             error = None
@@ -124,6 +142,17 @@ class LaneControl(Node):
 
     def steer(self, speed):
         return velocity(self.error, self.derivative, self.kp, self.kd, speed, self.max_turn)
+
+    def imu(self, msg):
+        q = msg.orientation
+        norm = q.x ** 2 + q.y ** 2 + q.z ** 2 + q.w ** 2
+        if msg.orientation_covariance[0] == -1 or not 0.98 < norm < 1.02:
+            self.imu_pitch = None
+            return
+        value = 2 * (q.w * q.y - q.x * q.z) / norm
+        pitch = asin(max(-1.0, min(1.0, value)))
+        self.imu_pitch = (Time.from_msg(msg.header.stamp).nanoseconds,
+                          max(-0.18, min(0.18, pitch)))
 
     def odom(self, msg):
         if self.travel.update(msg):

@@ -55,3 +55,22 @@ def test_attempt_timeout_blocks_new_commands():
     assert race.step(None, None, Travel(), 270.0, (0.14, 0.0), None) == (0.0, 0.0)
     assert race.stage == 'time_limit'
     race.start.step.assert_not_called()
+
+
+
+def test_construction_detector_waits_until_after_lane_section():
+    middle = Mock()
+    middle.step.return_value = ('construction_search', 0.0, 0.0, False)
+    race = Race(Mock(), middle, Mock(), construction_after_m=6.5)
+    race.section = 'middle'
+    race.origin = 0.0
+    travel = Travel()
+    travel.distance = 3.0
+    scan = SimpleNamespace(ranges=[], angle_min=0.0, angle_increment=0.1)
+    lane = (0.14, 0.1)
+    assert race.step(None, scan, travel, 10.0, lane, None) == lane
+    assert race.stage == 'lane_to_construction'
+    middle.step.assert_not_called()
+    travel.distance = 6.6
+    race.step(None, scan, travel, 40.0, lane, None)
+    middle.step.assert_called_once()

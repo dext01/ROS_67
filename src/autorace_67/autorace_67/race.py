@@ -1,6 +1,7 @@
 """One attempt, from the start lights to the finish gate."""
 
-from math import atan2, hypot, isfinite, sqrt
+from math import atan2, cos, hypot, isfinite, pi, sin, sqrt
+
 
 class Travel:
     """Track travelled distance in the continuous odom frame, including reverse."""
@@ -37,18 +38,25 @@ class Travel:
 
 
 class Race:
-    def __init__(self, start, middle, end):
+    def __init__(self, start, middle, end, *, construction_after_m=0.0,
+                 construction_lateral_m=None):
         self.start = start
         self.middle = middle
         self.end = end
+        if not isfinite(construction_after_m) or construction_after_m < 0:
+            raise ValueError('Invalid distance to construction')
+        self.construction_after_m = construction_after_m
+        self.construction_lateral_m = construction_lateral_m
         self.section = 'start'
         self.stage = 'waiting_for_light'
         self.origin = None
+        self.origin_pose = None
         self.green_time = None
 
     def step(self, frame, scan, travel, now, lane, steer, scan_yaw=0.0):
         if self.origin is None:
             self.origin = travel.distance
+            self.origin_pose = travel.pose
         path = travel.distance - self.origin
         if self.green_time is not None and now - self.green_time >= 240.0:
             self.section = self.stage = 'time_limit'
@@ -63,6 +71,13 @@ class Race:
                 self.section = 'middle'
             return command
         if self.section == 'middle':
+            if path < self.construction_after_m:
+                self.stage = 'lane_to_construction'
+                return lane or (0.0, 0.0)
+            if self.construction_lateral_m is not None and self.middle.road is None:
+                x, y, yaw = self.origin_pose
+                offset = self.construction_lateral_m
+                self.middle.road = (x - sin(yaw) * offset, y + cos(yaw) * offset, yaw + pi)
             self.stage, v, w, complete = self.middle.step(
                 frame, scan.ranges, scan.angle_min + scan_yaw, scan.angle_increment, travel.pose,
                 travel.speed, now, lane)

@@ -1,9 +1,11 @@
-from math import inf, nan, pi
+from math import cos, inf, nan, pi, sin, tan
+
+import cv2
 
 import numpy as np
 import pytest
 
-from autorace_67.control import lane_error, scan_fault, velocity
+from autorace_67.control import GroundLane, lane_error, scan_fault, velocity
 
 
 def image(offset=0, left=True, right=True):
@@ -53,3 +55,24 @@ def test_bend_visible_above_a_transverse_marking():
     frame[:330] = image(-90)[:330]
     frame[330:395] = 255
     assert lane_error(frame, HSV_YELLOW, HSV_WHITE, 0.58) > 0.08
+
+
+
+@pytest.mark.parametrize('offset', [-0.12, 0.0, 0.12])
+def test_projected_lane_distinguishes_track_centre(offset):
+    detector = GroundLane(0.20, 0.065, camera_y=0.0)
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    f = 320 / tan(detector.hfov / 2)
+    for lateral, colour in [(offset + 0.325, (0, 255, 255)),
+                            (offset - 0.325, (255, 255, 255))]:
+        points = []
+        for distance, edge in [(0.16, -0.015), (1.15, -0.015),
+                               (1.15, 0.015), (0.16, 0.015)]:
+            ahead = distance - 0.065
+            depth = ahead * cos(0.20) + 0.103 * sin(0.20)
+            height = 0.103 * cos(0.20) - ahead * sin(0.20)
+            points.append((round(320 - f * (lateral + edge) / depth),
+                           round(240 + f * height / depth)))
+        cv2.fillConvexPoly(frame, np.asarray(points, dtype=np.int32), colour)
+    heading = detector.error(frame, HSV_YELLOW, HSV_WHITE)
+    assert heading == pytest.approx(2.5 * offset, abs=0.08)
