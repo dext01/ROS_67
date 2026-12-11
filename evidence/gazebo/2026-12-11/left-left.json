@@ -1,0 +1,71 @@
+{
+  "first_block": "left",
+  "occupied_bay": "left",
+  "reason": "obstacle",
+  "elapsed_sim_s": 65.443,
+  "distance_m": 8.449,
+  "last_pose": [
+    0.0669,
+    1.6813,
+    3.0637
+  ],
+  "score_confirmed": {
+    "start": 5,
+    "brake": 4,
+    "acceleration": 2,
+    "bump1": 2,
+    "bump2": 2,
+    "zigzag": 4
+  },
+  "confirmed_total": 19,
+  "events": [
+    [
+      0.049,
+      "wait_green",
+      -1.42,
+      -1.74
+    ],
+    [
+      0.154,
+      "sprint",
+      -1.42,
+      -1.74
+    ],
+    [
+      10.619,
+      "brake_hold",
+      1.241,
+      -1.74
+    ],
+    [
+      12.283,
+      "brake_complete",
+      1.293,
+      -1.739
+    ],
+    [
+      12.331,
+      "lane_to_construction",
+      1.293,
+      -1.739
+    ],
+    [
+      50.993,
+      "construction_search",
+      0.679,
+      1.514
+    ],
+    [
+      57.356,
+      "obstacle",
+      0.071,
+      1.681
+    ]
+  ],
+  "camera": {
+    "count": 991,
+    "max_gap_s": 0.067,
+    "median_gap_s": 0.066,
+    "gaps_over_0_4": 0
+  }
+}
