@@ -1,0 +1,57 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from nav_msgs.msg import Odometry
+import pytest
+
+from autorace_67.race import Race, Travel
+
+
+def pose(x, seconds, frame='odom'):
+    msg = Odometry(child_frame_id='base_link')
+    msg.header.frame_id = frame
+    msg.header.stamp.sec = seconds
+    msg.pose.pose.position.x = x
+    msg.pose.pose.orientation.w = 1.0
+    return msg
+
+
+def test_bad_odometry_cannot_advance_a_station():
+    travel = Travel()
+    assert travel.update(pose(9.0, 10))
+    assert travel.update(pose(9.2, 11))
+    assert not travel.update(pose(9.21, 10))
+    assert not travel.update(pose(9.21, 12, 'map'))
+    assert not travel.update(pose(30.0, 12))
+    assert not travel.update(pose(float('nan'), 12))
+    assert travel.distance == pytest.approx(0.2)
+    assert travel.update(pose(9.05, 12))
+    assert travel.distance == pytest.approx(0.35)
+
+
+def test_sections_handoff_and_terminal_stop():
+    start, middle, end = Mock(), Mock(), Mock()
+    start.step.side_effect = [('sprint', 0.26, False), ('brake_complete', 0.0, True)]
+    middle.step.return_value = ('parking_exited', 0.0, 0.0, True)
+    end.step.return_value = ('FINISHED', 0.0, 0.0, True)
+    race = Race(start, middle, end)
+    travel = Travel()
+    assert travel.update(pose(0.0, 1))
+    scan = SimpleNamespace(ranges=[], angle_min=0.0, angle_increment=0.1)
+    args = (None, scan, travel)
+    lane = (0.14, 0.0)
+    steer = lambda speed: (speed, 0.0)
+    assert race.step(*args, 1, lane, steer) == (0.26, 0.0)
+    for t, section in [(2, 'middle'), (3, 'end'), (4, 'finished'), (5, 'finished')]:
+        assert race.step(*args, t, lane, steer) == (0, 0)
+        assert race.section == section
+    middle.step.assert_called_once()
+    end.step.assert_called_once()
+
+
+def test_attempt_timeout_blocks_new_commands():
+    race = Race(Mock(), Mock(), Mock())
+    race.green_time = 30.0
+    assert race.step(None, None, Travel(), 270.0, (0.14, 0.0), None) == (0.0, 0.0)
+    assert race.stage == 'time_limit'
+    race.start.step.assert_not_called()

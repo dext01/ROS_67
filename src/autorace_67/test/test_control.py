@@ -46,3 +46,10 @@ def test_scan_geometry_and_invalid_data():
 def test_turn_limited_and_slows_down():
     assert velocity(0, 0, 1.4, 0.05, 0.14, 1) == (0.14, 0.0)
     assert velocity(-0.9, -10, 1.4, 0.05, 0.14, 1) == (0.07, -1.0)
+
+
+def test_bend_visible_above_a_transverse_marking():
+    frame = image()
+    frame[:330] = image(-90)[:330]
+    frame[330:395] = 255
+    assert lane_error(frame, HSV_YELLOW, HSV_WHITE, 0.58) > 0.08

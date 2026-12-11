@@ -1,0 +1,77 @@
+"""One attempt, from the start lights to the finish gate."""
+
+from math import atan2, hypot, isfinite, sqrt
+
+class Travel:
+    """Track travelled distance in the continuous odom frame, including reverse."""
+
+    def __init__(self):
+        self.pose = None
+        self.stamp = None
+        self.distance = 0.0
+        self.speed = 0.0
+        self.frame = None
+
+    def update(self, msg):
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        point, q = msg.pose.pose.position, msg.pose.pose.orientation
+        v, w = msg.twist.twist.linear, msg.twist.twist.angular
+        if not all(map(isfinite, (point.x, point.y, q.x, q.y, q.z, q.w, v.x, v.y, w.z))):
+            return False
+        norm = sqrt(q.x ** 2 + q.y ** 2 + q.z ** 2 + q.w ** 2)
+        if not 0.98 < norm < 1.02 or stamp <= 0 or not msg.header.frame_id:
+            return False
+        frame = (msg.header.frame_id, msg.child_frame_id)
+        yaw = atan2(2 * (q.w * q.z + q.x * q.y), norm ** 2 - 2 * (q.y ** 2 + q.z ** 2))
+        if self.pose is not None:
+            dt = stamp - self.stamp
+            delta = hypot(point.x - self.pose[0], point.y - self.pose[1])
+            if dt <= 0 or self.frame != frame or delta > 0.04 + min(dt, 0.5) * 0.75:
+                return False
+            self.distance += delta
+        self.pose = (point.x, point.y, yaw)
+        self.stamp = stamp
+        self.frame = frame
+        self.speed = hypot(v.x, v.y) + abs(w.z) * 0.11
+        return True
+
+
+class Race:
+    def __init__(self, start, middle, end):
+        self.start = start
+        self.middle = middle
+        self.end = end
+        self.section = 'start'
+        self.stage = 'waiting_for_light'
+        self.origin = None
+        self.green_time = None
+
+    def step(self, frame, scan, travel, now, lane, steer, scan_yaw=0.0):
+        if self.origin is None:
+            self.origin = travel.distance
+        path = travel.distance - self.origin
+        if self.green_time is not None and now - self.green_time >= 240.0:
+            self.section = self.stage = 'time_limit'
+        if self.section in ('finished', 'time_limit'):
+            return 0.0, 0.0
+        if self.section == 'start':
+            self.stage, speed, complete = self.start.step(frame, path, travel.speed, now)
+            if speed > 0 and self.green_time is None:
+                self.green_time = now
+            command = steer(speed) if speed > 0 and lane is not None else (0.0, 0.0)
+            if complete:
+                self.section = 'middle'
+            return command
+        if self.section == 'middle':
+            self.stage, v, w, complete = self.middle.step(
+                frame, scan.ranges, scan.angle_min + scan_yaw, scan.angle_increment, travel.pose,
+                travel.speed, now, lane)
+            if complete:
+                self.section = 'end'
+        else:
+            self.stage, v, w, complete = self.end.step(
+                frame, path, travel.speed, now, lane, yaw_rad=travel.pose[2])
+            if complete:
+                self.section = self.stage = 'finished'
+                return 0.0, 0.0
+        return v, w

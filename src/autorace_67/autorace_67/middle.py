@@ -1,0 +1,309 @@
+"""Construction and nose-in parking on the straight sections of the course."""
+from math import atan, atan2, cos, hypot, isfinite, pi, sin, tan
+
+import cv2
+import numpy as np
+
+
+def wrap(angle):
+    return atan2(sin(angle), cos(angle))
+
+
+def local(pose, point):
+    dx, dy = point[0] - pose[0], point[1] - pose[1]
+    return (cos(pose[2]) * dx + sin(pose[2]) * dy,
+            -sin(pose[2]) * dx + cos(pose[2]) * dy)
+
+
+def world(pose, x, y):
+    return (pose[0] + cos(pose[2]) * x - sin(pose[2]) * y,
+            pose[1] + sin(pose[2]) * x + cos(pose[2]) * y)
+
+
+def steer(pose, target, reverse=False):
+    x, y = local(pose, target)
+    angle = atan2(-y, -x) if reverse else atan2(y, x)
+    speed = min(0.13, max(0.04, hypot(x, y) * 0.65))
+    if abs(angle) > 0.45:
+        speed = 0.0
+    return -speed if reverse else speed, float(np.clip(2 * angle, -0.85, 0.85))
+
+
+def turn(pose, heading):
+    error = wrap(heading - pose[2])
+    return 0.0, float(np.clip(2 * error, -0.8, 0.8))
+
+
+class Scan:
+    def __init__(self, ranges, angle_min, increment, offset_x=0.0):
+        self.offset_x = offset_x
+        self.r = np.asarray(ranges, dtype=float)
+        self.a = angle_min + np.arange(self.r.size) * increment
+        self.xy = np.full((self.r.size, 2), np.nan)
+        valid = np.isfinite(self.r) & (self.r > 0.04)
+        self.xy[valid, 0] = offset_x + self.r[valid] * np.cos(self.a[valid])
+        self.xy[valid, 1] = self.r[valid] * np.sin(self.a[valid])
+
+    def sector(self, bearing, half_width):
+        return np.abs((self.a - bearing + pi) % (2 * pi) - pi) <= half_width
+
+    def clear(self, bearing, half_width, distance):
+        rays = self.r[self.sector(bearing, half_width)]
+        return rays.size >= 3 and bool(np.all(rays > distance))
+
+
+def block(frame, scan, hfov, camera_x=0.0):
+    """Match the nearest upright orange face to a group of lidar returns."""
+    h, w = frame.shape[:2]
+    f = w / (2 * tan(hfov / 2))
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (3, 125, 75), (20, 255, 255))
+    # Join the orange patches above/below the black horizontal stripe.
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                            np.ones((max(3, h // 45), 3), np.uint8))
+    boxes = []
+    observed = False
+    bearing = np.arctan2(scan.xy[:, 1], scan.xy[:, 0] - camera_x)
+    for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, width, height = cv2.boundingRect(contour)
+        if height < h * 0.025 or width < 3 or not 0.18 < width / height < 1.65:
+            continue
+        if y + height < h * 0.25:
+            continue
+        observed = True
+        left = atan((w / 2 - x) / f)
+        right = atan((w / 2 - x - width) / f)
+        hits = scan.xy[(bearing >= right - 0.02) & (bearing <= left + 0.02)]
+        hits = hits[np.isfinite(hits[:, 0]) & (hits[:, 0] > 0.18) & (hits[:, 0] < 1.35)]
+        if len(hits) >= 2:
+            nearest = np.min(np.linalg.norm(hits, axis=1))
+            face = hits[np.linalg.norm(hits, axis=1) < nearest + 0.11]
+            if len(face) >= 2:
+                boxes.append(np.median(face, axis=0))
+    return observed, min(boxes, key=lambda p: p[0]) if boxes else None
+
+
+def parking_cells(frame, hfov, pitch, camera_x):
+    """Fit the blue floor outlines in metres on the camera's ground plane."""
+    h, w = frame.shape[:2]
+    f = w / (2 * tan(hfov / 2))
+    mask = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV),
+                       (90, 95, 50), (133, 255, 255))
+    cells = []
+    for c in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        if cv2.contourArea(c) < w * h * 0.0007:
+            continue
+        # A partial floor patch at the edge cannot locate a whole bay.
+        u, v = c[:, 0, :].astype(float).T
+        if min(u) < 1 or max(u) > w - 2 or max(v) > h - 2:
+            continue
+        down = sin(pitch) + cos(pitch) * (v - h / 2) / f
+        if np.any(down < 0.025):
+            continue
+        scale = 0.103 / down
+        points = np.column_stack((camera_x + scale * (cos(pitch) - sin(pitch) * (v-h/2)/f),
+                                  scale * (w / 2 - u) / f)).astype(np.float32)
+        rect = cv2.minAreaRect(points)
+        widths = sorted(rect[1])
+        area = cv2.contourArea(points)
+        bounds_area = widths[0] * widths[1]
+        if 0.43 <= widths[0] <= 0.63 and 0.57 <= widths[1] <= 0.83:
+            if area >= 0.62 * bounds_area:
+                cells.append(rect[0])
+        elif (0.59 <= widths[0] <= 0.84 and 0.96 <= widths[1] <= 1.23
+              and area >= 0.52 * bounds_area):
+            # At a distance the white divider can be thinner than one pixel.
+            corners = cv2.boxPoints(rect)
+            edges = np.roll(corners, -1, axis=0) - corners
+            long_edge = edges[np.argmax(np.linalg.norm(edges, axis=1))]
+            for sign in (-1, 1):
+                cells.append(tuple(np.asarray(rect[0]) + sign * long_edge / 4))
+    return cells
+
+
+class MiddleSection:
+    def __init__(self, hfov_deg=115., camera_pitch_deg=0., camera_x=0., scan_x=0.):
+        if not (0 < hfov_deg < 175 and abs(camera_pitch_deg) < 45
+                and isfinite(camera_x) and isfinite(scan_x)):
+            raise ValueError('Invalid camera or lidar calibration')
+        self.hfov = np.deg2rad(hfov_deg)
+        self.pitch = np.deg2rad(camera_pitch_deg)
+        self.camera_x = camera_x
+        self.scan_x = scan_x
+        self.stage = 'construction_search'
+        self.blocks = 0
+        self.side = None
+        self.road = None
+        self.candidate = None
+        self.matches = 0
+        self.seen_flank = False
+        self.cells = []
+        self.free_votes = 0
+        self.free_choice = None
+        self.hold_since = None
+        self.hold_pose = None
+        self.last_time = None
+
+    def step(self, frame, ranges, angle_min, increment, pose, speed_mps, now_s, lane_cmd):
+        """One new BGR frame, fresh planar scan/odom; return stage, v, w, done."""
+        if (not all(isfinite(x) for x in (*pose, now_s, speed_mps, angle_min, increment))
+                or increment == 0 or frame is None or not len(ranges)):
+            self.hold_since = None
+            return self.stage, 0., 0., False
+        if self.last_time is not None and (now_s <= self.last_time or now_s-self.last_time > 0.4):
+            self.hold_since = None
+            self.free_votes = self.matches = 0
+            self.last_time = now_s
+            return self.stage, 0., 0., False
+        self.last_time = now_s
+        scan = Scan(ranges, angle_min, increment, self.scan_x)
+        lane = lane_cmd if lane_cmd is not None else (0., 0.)
+        if self.stage.startswith('construction'):
+            command = self.construction(frame, scan, pose, lane)
+        else:
+            command = self.parking(frame, scan, pose, speed_mps, now_s, lane)
+        return self.stage, *command, self.stage == 'middle_done'
+
+    def construction(self, frame, scan, pose, lane):
+        if self.stage == 'construction_search':
+            observed, hit = block(frame, scan, self.hfov, self.camera_x)
+            if hit is None:
+                self.matches = 0
+                return (0., 0.) if observed else lane
+            centre = world(pose, *hit)
+            if self.candidate is None or hypot(centre[0]-self.candidate[0],
+                                               centre[1]-self.candidate[1]) > 0.12:
+                self.matches = 0
+            self.candidate = centre
+            self.matches += 1
+            if self.matches < 2:
+                return 0., 0.
+            road = self.road or pose
+            x, y = local(road, centre)
+            if not 0.035 < abs(y) < 0.40:
+                return 0., 0.
+            if self.blocks and (x < self.box[0] + 0.27 or y * self.side > 0):
+                return 0., 0.
+            self.road = road
+            self.side = 1 if y > 0 else -1
+            self.box = x, y
+            self.target_y = -self.side * 0.165
+            self.stage = 'construction_bypass'
+            self.seen_flank = False
+
+        x, y = local(self.road, pose)
+        bx, by = self.box
+        # Confirm the same object on our flank while the base passes it.
+        predicted = local(pose, world(self.road, bx, by))
+        near_box = np.linalg.norm(scan.xy - predicted, axis=1) < 0.15
+        if abs(x-bx) < 0.20 and np.count_nonzero(near_box) >= 2:
+            self.seen_flank = True
+        if x >= bx + 0.20:
+            if not self.seen_flank or (y - by) * -self.side < 0.20:
+                return 0., 0.
+            self.blocks += 1
+            self.candidate = None
+            self.matches = 0
+            self.stage = 'parking_search' if self.blocks == 3 else 'construction_search'
+            return 0., 0.
+        lead = bx - 0.28 if x < bx - 0.33 else bx + 0.24
+        return steer(pose, world(self.road, lead, self.target_y))
+
+    def observe_cells(self, frame, pose):
+        for centre in parking_cells(frame, self.hfov, self.pitch, self.camera_x):
+            point = world(pose, *centre)
+            if not any(hypot(a-point[0], b-point[1]) < 0.24 for a, b in self.cells):
+                self.cells.append(point)
+
+    def choose_bay(self, scan, pose):
+        # Validate two neighbouring cells along the road and positive marker evidence.
+        if len(self.cells) != 2:
+            return None
+        centres = sorted(self.cells, key=lambda p: local(pose, p)[0])
+        delta = local((centres[0][0], centres[0][1], pose[2]), centres[1])
+        if not (0.42 < delta[0] < 0.68 and abs(delta[1]) < 0.15):
+            return None
+        occupied, clear = [], []
+        for i, centre in enumerate(centres):
+            x, y = local(pose, centre)
+            if y < 0.25:
+                return None
+            inside = ((np.abs(scan.xy[:, 0] - x) < 0.22) &
+                      (np.abs(scan.xy[:, 1] - y) < 0.29))
+            if np.count_nonzero(inside) >= 3:
+                occupied.append(i)
+            ray_x = x - scan.offset_x
+            distance = hypot(ray_x, y)
+            if scan.clear(atan2(y, ray_x), atan2(0.13, distance), distance + 0.12):
+                clear.append(i)
+        if len(occupied) == 1 and (1 - occupied[0]) in clear:
+            return centres[1 - occupied[0]]
+        return None
+
+    def parking(self, frame, scan, pose, speed, now, lane):
+        if self.stage == 'parking_search':
+            self.observe_cells(frame, pose)
+            choice = self.choose_bay(scan, pose)
+            if choice is None:
+                self.free_votes = 0
+                if len(self.cells) >= 2 or any(local(pose, p)[0] < 0.26 for p in self.cells):
+                    return 0., 0.
+                return lane
+            self.free_votes = self.free_votes + 1 if self.free_choice == choice else 1
+            self.free_choice = choice
+            if self.free_votes < 2:
+                return 0., 0.
+            # The line between bay centres is parallel to the adjacent lane.
+            first, second = sorted(self.cells, key=lambda p: local(pose, p)[0])
+            self.heading = atan2(second[1]-first[1], second[0]-first[0])
+            road_pose = (*pose[:2], self.heading)
+            along, _ = local(road_pose, choice)
+            self.mouth = world(road_pose, along, 0.)
+            self.stage = 'parking_align'
+        if self.stage == 'parking_align':
+            x, y = local(pose, self.mouth)
+            if hypot(x, y) > 0.035:
+                if x < -0.025:
+                    return 0., 0.
+                return steer(pose, self.mouth)
+            self.stage = 'parking_turn_in'
+        if self.stage == 'parking_turn_in':
+            h = self.heading + pi/2
+            if abs(wrap(h-pose[2])) > 0.045:
+                return turn(pose, h)
+            self.stage = 'parking_enter'
+        if self.stage == 'parking_enter':
+            dx, dy = local(pose, self.free_choice)
+            if hypot(dx, dy) > 0.035:
+                if dx < 0 or not scan.clear(atan2(dy, dx), 0.30, min(hypot(dx, dy)+0.05, 0.30)):
+                    return 0., 0.
+                return steer(pose, self.free_choice)
+            self.stage = 'parking_hold'
+        if self.stage == 'parking_hold':
+            if hypot(*local(pose, self.free_choice)) > 0.06:
+                self.stage = 'parking_enter'
+                self.hold_since = None
+                return 0., 0.
+            if self.hold_since is None or abs(speed) > 0.01 or (
+                hypot(*local(self.hold_pose, pose)) > 0.008
+                or abs(wrap(pose[2]-self.hold_pose[2])) > 0.025
+            ):
+                self.hold_since = now if abs(speed) <= 0.01 else None
+                self.hold_pose = pose
+            elif now - self.hold_since >= 2.0:
+                self.stage = 'parking_reverse'
+            return 0., 0.
+        if self.stage == 'parking_reverse':
+            dx, dy = local(pose, self.mouth)
+            distance = hypot(dx, dy)
+            if distance > 0.035:
+                if dx > 0 or not scan.clear(atan2(dy, dx), 0.55, min(distance + 0.16, 0.38)):
+                    return 0., 0.
+                return steer(pose, self.mouth, reverse=True)
+            self.stage = 'parking_turn_out'
+        if self.stage == 'parking_turn_out':
+            if abs(wrap(self.heading-pose[2])) > 0.045:
+                return turn(pose, self.heading)
+            if lane[0] > 0:
+                self.stage = 'middle_done'
+        return 0., 0.

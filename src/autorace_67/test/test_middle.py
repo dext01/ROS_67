@@ -1,0 +1,119 @@
+from math import atan2, cos, hypot, pi, sin, tan
+
+import cv2
+import numpy as np
+import pytest
+
+from autorace_67.middle import MiddleSection, local, parking_cells, wrap
+
+
+HFOV = np.deg2rad(115)
+INC = pi / 360
+ANGLES = np.arange(720) * INC - pi
+F = 320 / tan(HFOV / 2)
+
+
+def environment(pose, boxes=(), cells=(), marker=None):
+    """Render a level pinhole camera and a planar scan independently of the controller."""
+    frame = np.zeros((480, 640, 3), np.uint8)
+    ranges = np.full(720, np.inf)
+    for cx, cy in cells:
+        corners = [(cx+dx, cy+dy) for dx, dy in
+                   [(-.26, -.34), (.26, -.34), (.26, .34), (-.26, .34)]]
+        points = [local(pose, p) for p in corners]
+        if all(x > .12 for x, _ in points):
+            pix = np.array([(320-F*y/x, 240+F*.103/x) for x, y in points], np.int32)
+            cv2.fillConvexPoly(frame, pix, (255, 110, 30))
+
+    for point in list(boxes) + ([marker] if marker is not None else []):
+        x, y = local(pose, point)
+        angle, distance = atan2(y, x), hypot(x, y)
+        if distance == 0:
+            continue
+        rays = np.abs((ANGLES-angle + pi) % (2*pi) - pi) < atan2(.055, distance)
+        ranges[rays] = np.minimum(ranges[rays], distance)
+        if point in boxes and x > .20:
+            u = 320 - F*y/x
+            cv2.rectangle(frame, (int(u-F*.05/x), int(240-F*.097/x)),
+                          (int(u+F*.05/x), int(240+F*.103/x)), (0, 100, 255), -1)
+    return frame, ranges
+
+
+def advance(pose, v, w):
+    return (pose[0] + v*.08*cos(pose[2]), pose[1] + v*.08*sin(pose[2]),
+            wrap(pose[2] + .08*w))
+
+
+@pytest.mark.parametrize('first', [1, -1])
+def test_three_observed_blocks_in_both_layouts(first):
+    scene = [(0.8, .18*first), (1.55, -.18*first), (2.3, .18*first)]
+    section = MiddleSection()
+    pose = (0., 0., 0.)
+    min_gaps = [10.] * 3
+    for i in range(1600):
+        img, scan = environment(pose, boxes=scene)
+        state, v, w, _ = section.step(img, scan, -pi, INC, pose, 0., i*.08, (.12, 0.))
+        if state == 'parking_search':
+            break
+        for j, (x, y) in enumerate(scene):
+            if abs(pose[0]-x) < .13:
+                min_gaps[j] = min(min_gaps[j], abs(pose[1]-y))
+        # Verify compatibility with the actual watchdog.
+        assert not np.any(scan[np.abs(ANGLES) <= pi/6] < .35)
+        pose = advance(pose, v, w)
+    assert section.blocks == 3, (state, pose, section.__dict__)
+    assert all(.21 < gap < 1. for gap in min_gaps)
+
+
+CELLS = [(1.0, .66), (1.54, .66)]
+
+
+@pytest.mark.parametrize('occupied', [0, 1])
+def test_enters_free_bay_nose_first_holds_and_returns(occupied):
+    section = MiddleSection()
+    section.stage = 'parking_search'
+    pose = (0., 0., 0.)
+    last_v = 0.
+    holds = []
+    backed_out = False
+    for i in range(1800):
+        img, scan = environment(pose, cells=CELLS, marker=CELLS[occupied])
+        stage, v, w, done = section.step(img, scan, -pi, INC, pose, last_v, i*.08,
+                                         (.10, 0.))
+        if stage == 'parking_hold':
+            assert hypot(*local(pose, CELLS[1-occupied])) < .1
+            assert abs(wrap(pose[2]-pi/2)) < .16
+            assert v == w == 0.
+            holds.append(i*.08)
+        if v < 0:
+            backed_out = True
+        pose = advance(pose, v, w)
+        last_v = v
+        if done:
+            break
+    assert stage == 'middle_done', (stage, pose, section.__dict__)
+    assert abs(pose[1]) < .06 and abs(pose[2]) < .08
+    assert holds[-1] - holds[0] >= 2.0 and backed_out
+
+
+def test_bay_choice_needs_positive_marker_and_clear_other_cell():
+    pose = (0., 0., 0.)
+    img, ranges = environment(pose, cells=CELLS)
+    assert len(parking_cells(img, HFOV, 0., 0.)) == 2
+    section = MiddleSection()
+    section.stage = 'parking_search'
+    for k in range(8):
+        stage, v, w, _ = section.step(img, ranges, -pi, INC, pose, 0., k*.08, (.1, 0.))
+        assert (stage, v, w) == ('parking_search', 0., 0.)
+
+
+def test_reverse_waits_for_clear_rear_scan():
+    section = MiddleSection()
+    section.stage = 'parking_reverse'
+    section.mouth = (0., 0.)
+    pose = (0., .6, pi/2)
+    img, scan = environment(pose)
+    scan[:3] = 0.18
+    assert section.step(img, scan, -pi, INC, pose, 0., .1, None)[1:3] == (0., 0.)
+    scan[:3] = np.inf
+    assert section.step(img, scan, -pi, INC, pose, 0., .2, None)[1] < 0.

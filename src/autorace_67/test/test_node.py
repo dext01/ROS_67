@@ -2,7 +2,11 @@ from math import pi
 from time import monotonic
 from uuid import uuid4
 
+import cv2
 from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
+import numpy as np
+import pytest
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -13,11 +17,15 @@ from std_srvs.srv import SetBool
 from autorace_67.node import LaneControl
 
 
-def test_motion_watchdog_and_rearm():
+@pytest.mark.parametrize('race_mode', [False, True])
+def test_motion_watchdog_and_rearm(race_mode):
     # Isolate test publishers, even in a terminal connected to the robocar.
     prefix = f'/test_{uuid4().hex}'
     args = ['--ros-args']
-    for topic in ('/cmd_vel', '/scan', '/camera/image_raw', '/lane_control/enable'):
+    if race_mode:
+        args.extend(['-p', 'lane_control:race:=true'])
+    for topic in ('/cmd_vel', '/scan', '/odom', '/camera/image_raw', '/lane_control/enable',
+                  '/lane_control/stage'):
         args.extend(['-r', f'{topic}:={prefix}{topic}'])
     rclpy.init(args=args)
     controller, bench = LaneControl(), Node('sensor_bench')
@@ -26,6 +34,10 @@ def test_motion_watchdog_and_rearm():
     executor.add_node(bench)
     images = bench.create_publisher(Image, '/camera/image_raw', qos_profile_sensor_data)
     scans = bench.create_publisher(LaserScan, '/scan', qos_profile_sensor_data)
+    odometry = bench.create_publisher(Odometry, '/odom', qos_profile_sensor_data)
+    odom = Odometry(child_frame_id='base_link')
+    odom.header.frame_id = 'odom'
+    odom.pose.pose.orientation.w = 1.0
     commands = []
     bench.create_subscription(TwistStamped, '/cmd_vel', commands.append, 10)
     enable = bench.create_client(SetBool, '/lane_control/enable')
@@ -38,8 +50,17 @@ def test_motion_watchdog_and_rearm():
     scan = LaserScan(angle_min=-pi, angle_increment=pi / 180, range_min=0.05,
                      range_max=8.0, ranges=[2.0] * 360)
 
-    def send(camera=True, lidar=True):
+    def signal(colour):
+        frame = np.frombuffer(img.data, dtype=np.uint8).reshape((64, 100, 3)).copy()
+        frame[:28] = 0
+        cv2.circle(frame, (75, 12), 3, colour, -1)
+        img.data = frame.tobytes()
+
+    def send(camera=True, lidar=True, pose=True):
         stamp = bench.get_clock().now().to_msg()
+        odom.header.stamp = stamp
+        if pose:
+            odometry.publish(odom)
         scan.header.stamp = stamp
         if lidar:
             scans.publish(scan)
@@ -68,6 +89,11 @@ def test_motion_watchdog_and_rearm():
         future = enable.call_async(SetBool.Request(data=True))
         until(future.done, send)
         assert future.result().success
+        if race_mode and controller.race.stage in ('waiting_for_light', 'wait_green'):
+            signal((0, 0, 255))
+            until(lambda: controller.race.start.saw_stop_light, send)
+            assert stopped()
+            signal((0, 255, 0))
         until(moving, send)
 
     try:
@@ -90,7 +116,15 @@ def test_motion_watchdog_and_rearm():
         until(lambda: controller.fault() is None, send)
         arm()
         img.data = bytes(img.step * img.height)
-        until(lambda: controller.last_reason == 'lane_lost' and stopped(), send)
+        expected = 'camera_obscured' if race_mode else 'lane_lost'
+        until(lambda: controller.last_reason == expected and stopped(), send)
+        if race_mode:
+            img.data = bytes(row) * img.height
+            until(lambda: controller.fault() is None, send)
+            arm()
+            until(lambda: controller.last_reason == 'odom_stale' and stopped(),
+                  lambda: send(pose=False))
+            assert not controller.enabled
     finally:
         executor.shutdown()
         bench.destroy_node()
