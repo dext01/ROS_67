@@ -71,6 +71,28 @@ def scan_fault(ranges, angle_min, increment, range_min, range_max):
     return None
 
 
+def construction_obstacle(points, linear, angular):
+    """Check lidar returns against the robocar footprint before and during a slow turn."""
+    if abs(linear) > 0.14 or abs(angular) > 0.90:
+        return True
+    x, y = points.T
+    for t in (0.0, 0.10, 0.20, 0.30):
+        yaw = angular * t
+        if abs(angular) < 1e-4:
+            tx, ty = linear * t, 0.0
+        else:
+            tx = linear * sin(yaw) / angular
+            ty = linear * (1 - cos(yaw)) / angular
+        ahead = cos(yaw) * (x - tx) + sin(yaw) * (y - ty)
+        side = -sin(yaw) * (x - tx) + cos(yaw) * (y - ty)
+        # Pad the chassis and the wider strip across the two driven wheels.
+        body = (ahead >= -0.226) & (ahead <= 0.085) & (abs(side) < 0.097)
+        wheels = (abs(ahead) < 0.060) & (abs(side) < 0.124)
+        if np.any(body | wheels):
+            return True
+    return False
+
+
 def velocity(error, derivative, kp, kd, speed, max_turn):
     turn = float(np.clip(kp * error + kd * derivative, -max_turn, max_turn))
     return speed * (1 - 0.5 * abs(turn) / max_turn), turn

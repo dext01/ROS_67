@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
-from autorace_67.control import GroundLane, lane_error, scan_fault, velocity
+from autorace_67.control import GroundLane, construction_obstacle, lane_error, scan_fault, velocity
 
 
 def image(offset=0, left=True, right=True):
@@ -76,3 +76,9 @@ def test_projected_lane_distinguishes_track_centre(offset):
         cv2.fillConvexPoly(frame, np.asarray(points, dtype=np.int32), colour)
     heading = detector.error(frame, HSV_YELLOW, HSV_WHITE)
     assert heading == pytest.approx(2.5 * offset, abs=0.08)
+
+def test_construction_guard_checks_swept_body_and_wheels():
+    assert not construction_obstacle(np.array([[0.18, 0.21]]), 0.09, 0.0)
+    assert construction_obstacle(np.array([[0.11, 0.02]]), 0.13, 0.0)
+    assert construction_obstacle(np.array([[-0.18, 0.11]]), 0.0, -0.8)
+    assert construction_obstacle(np.array([[0.0, 0.115]]), 0.0, 0.0)

@@ -13,9 +13,9 @@ from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
-from autorace_67.control import GroundLane, lane_error, scan_fault, velocity
+from autorace_67.control import GroundLane, construction_obstacle, lane_error, scan_fault, velocity
 from autorace_67.end import EndSection
-from autorace_67.middle import MiddleSection
+from autorace_67.middle import MiddleSection, Scan
 from autorace_67.race import Race, Travel
 from autorace_67.start import StartSection
 
@@ -179,7 +179,20 @@ class LaneControl(Node):
             tolerance = 50_000_000 if self.get_parameter('use_sim_time').value else 0
             if stamp <= 0 or not -tolerance <= now - stamp <= 400_000_000:
                 return reason + '_stale'
-        if self.scan_reason:
+        if self.scan_reason and self.scan_reason != 'obstacle':
+            return self.scan_reason
+        simulation_manoeuvre = (
+            self.race_mode and self.race.middle.road_localized
+            and self.race.stage in ('construction_bypass', 'construction_shift',
+                                    'construction_search')
+        )
+        if simulation_manoeuvre:
+            scan = self.last_scan
+            clearance = Scan(scan.ranges, scan.angle_min + self.scan_yaw,
+                             scan.angle_increment, self.race.middle.scan_x)
+            if construction_obstacle(clearance.xy, *self.race_command):
+                return 'obstacle'
+        elif self.scan_reason:
             return self.scan_reason
         if self.race_mode:
             if not self.frame_valid:

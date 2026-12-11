@@ -74,3 +74,21 @@ def test_construction_detector_waits_until_after_lane_section():
     travel.distance = 6.6
     race.step(None, scan, travel, 40.0, lane, None)
     middle.step.assert_called_once()
+
+def test_passes_unconfirmed_parking_to_approach_gate():
+    middle = Mock(construction_slots=(0.0, 0.49, 0.98))
+    middle.step.return_value = ('parking_search', 0.14, 0.0, False)
+    end = Mock()
+    end.step.return_value = ('GATE_APPROACH', 0.12, 0.0, False)
+    race = Race(Mock(), middle, end)
+    race.section = 'middle'
+    travel = Travel()
+    assert travel.update(pose(0.0, 1))
+    scan = SimpleNamespace(ranges=[], angle_min=0.0, angle_increment=0.1)
+    lane = (0.14, 0.0)
+    race.step(None, scan, travel, 100.0, lane, None)
+    travel.distance = 4.01
+    race.step(None, scan, travel, 131.0, lane, None)
+    assert race.stage == 'parking_skipped'
+    assert race.step(None, scan, travel, 132.0, lane, None) == (0.12, 0.0)
+    end.step.assert_called_once()

@@ -52,6 +52,46 @@ class Scan:
         return rays.size >= 3 and bool(np.all(rays > distance))
 
 
+def construction_road(scan, pose, nominal_yaw, spacing):
+    """Locate the straight from consecutive blocks using only lidar and odometry."""
+    points = scan.xy
+    gaps = np.linalg.norm(np.diff(points, axis=0), axis=1)
+    clusters = np.split(points, np.flatnonzero(~np.isfinite(gaps) | (gaps > 0.065)) + 1)
+    reference = (*pose[:2], nominal_yaw)
+    centres = []
+    for group in clusters:
+        if len(group) < 3 or np.ptp(group, axis=0).max() > 0.25:
+            continue
+        centre = world(pose, *np.median(group, axis=0))
+        x, y = local(reference, centre)
+        if 0.22 < x < 2.45 and abs(y) < 0.80:
+            centres.append((x, y))
+    centres.sort()
+
+    candidates = []
+    for i, (ax, ay) in enumerate(centres):
+        if ax > 1.25:
+            break
+        for bx, by in centres[i + 1:]:
+            dx, dy = bx - ax, by - ay
+            if not (spacing - 0.18 < dx < spacing + 0.18 and 0.22 < abs(dy) < 0.53):
+                continue
+            expected_side = 0.376 if dy > 0 else -0.376
+            offset = wrap(atan2(dy, dx) - atan2(expected_side, spacing))
+            if abs(offset) > 0.24 or abs(hypot(dx, dy) - hypot(spacing, expected_side)) > 0.13:
+                continue
+            # Prefer the nearest pair. Use a visible third block to refine the heading.
+            for cx, cy in centres[i + 2:]:
+                if abs(cx - ax - 2 * spacing) < 0.16 and abs(cy - ay) < 0.19:
+                    offset = atan2(cy - ay, cx - ax)
+                    break
+            heading = nominal_yaw + offset
+            first = world(reference, ax, ay)
+            centre = world((*first, heading), 0., expected_side / 2)
+            candidates.append((ax + abs(offset) * 0.15, (*centre, heading)))
+    return min(candidates, key=lambda candidate: candidate[0])[1] if candidates else None
+
+
 def block(frame, scan, hfov, camera_x=0.0):
     """Match the nearest upright orange face to a group of lidar returns."""
     h, w = frame.shape[:2]
@@ -83,19 +123,19 @@ def block(frame, scan, hfov, camera_x=0.0):
     return observed, min(boxes, key=lambda p: p[0]) if boxes else None
 
 
-def parking_cells(frame, hfov, pitch, camera_x):
+def parking_cells(frame, hfov, pitch, camera_x, *, allow_clipped_pair=False):
     """Fit the blue floor outlines in metres on the camera's ground plane."""
     h, w = frame.shape[:2]
     f = w / (2 * tan(hfov / 2))
     mask = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV),
-                       (90, 95, 50), (133, 255, 255))
+                       (90, 95, 65), (133, 255, 255))
     cells = []
     for c in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         if cv2.contourArea(c) < w * h * 0.0007:
             continue
-        # A partial floor patch at the edge cannot locate a whole bay.
         u, v = c[:, 0, :].astype(float).T
-        if min(u) < 1 or max(u) > w - 2 or max(v) > h - 2:
+        clipped_left = min(u) < 1
+        if (clipped_left and not allow_clipped_pair) or max(u) > w - 2 or max(v) > h - 2:
             continue
         down = sin(pitch) + cos(pitch) * (v - h / 2) / f
         if np.any(down < 0.025):
@@ -109,6 +149,16 @@ def parking_cells(frame, hfov, pitch, camera_x):
         bounds_area = widths[0] * widths[1]
         if 0.43 <= widths[0] <= 0.63 and 0.57 <= widths[1] <= 0.83:
             if area >= 0.62 * bounds_area:
+                if clipped_left:
+                    corners = cv2.boxPoints(rect)
+                    edges = np.roll(corners, -1, axis=0) - corners
+                    along = edges[np.argmin(np.linalg.norm(edges, axis=1))]
+                    if along[0] < 0:
+                        along = -along
+                    if along[0] < 0.43 or abs(along[1]) > 0.18 or widths[1] < 0.62:
+                        continue
+                    along *= 0.54 / np.linalg.norm(along)
+                    cells.append(tuple(np.asarray(rect[0]) - along))
                 cells.append(rect[0])
         elif (0.59 <= widths[0] <= 0.84 and 0.96 <= widths[1] <= 1.23
               and area >= 0.52 * bounds_area):
@@ -141,6 +191,8 @@ class MiddleSection:
         self.blocks = 0
         self.side = None
         self.road = None
+        self.road_localized = False
+        self.road_candidate = None
         self.candidate = None
         self.matches = 0
         self.seen_flank = False
@@ -187,6 +239,22 @@ class MiddleSection:
     def construction(self, frame, scan, pose, lane):
         if self.stage == 'construction_search':
             if self.road is not None and self.construction_slots:
+                if not self.road_localized:
+                    spacing = self.construction_slots[1] - self.construction_slots[0]
+                    measured = construction_road(scan, pose, self.road[2], spacing)
+                    if measured is None:
+                        self.road_candidate = None
+                        return min(lane[0], 0.09), lane[1]
+                    previous = self.road_candidate
+                    self.road_candidate = measured
+                    if (previous is None or hypot(measured[0] - previous[0],
+                                                  measured[1] - previous[1]) > 0.10
+                            or abs(wrap(measured[2] - previous[2])) > 0.10):
+                        return 0., 0.
+                    self.road = measured
+                    self.construction_slots = tuple(x - self.construction_slots[0]
+                                                    for x in self.construction_slots)
+                    self.road_localized = True
                 centre = self.block_in_slot(scan, pose)
                 if centre is None:
                     self.matches = 0
@@ -216,19 +284,27 @@ class MiddleSection:
                 return 0., 0.
             self.road = road
             self.side = 1 if y > 0 else -1
-            self.box = x, y
             self.target_y = -self.side * 0.165
-            self.shift_x, _ = local(self.road, pose)
-            self.stage = ('construction_shift' if self.blocks and x - self.shift_x < 0.42
-                          else 'construction_bypass')
+            car_x, car_y = local(self.road, pose)
+            if self.blocks and x - car_x < 0.42:
+                between_boxes = (self.box[0] + x) / 2 + 0.15
+                # Aim past the midpoint so the rear-mounted lidar clears the previous box.
+                self.shift_heading = self.road[2] + atan2(
+                    self.target_y - car_y, between_boxes - car_x)
+                self.stage = 'construction_shift'
+            else:
+                self.stage = 'construction_bypass'
+            self.box = x, y
             self.seen_flank = False
 
         x, y = local(self.road, pose)
         if self.stage == 'construction_shift':
             # The next box may already face the car. Change sides between boxes
             # before driving forwards into the lidar's protected sector.
-            if abs(y - self.target_y) > 0.035:
-                return steer(pose, world(self.road, self.shift_x, self.target_y))
+            y_error = (self.target_y - y) * -self.side
+            if y_error > -0.003:
+                aligned = abs(wrap(self.shift_heading - pose[2])) < 0.08
+                return (0.09 if aligned else 0.0), turn(pose, self.shift_heading)[1]
             self.stage = 'construction_bypass'
 
         bx, by = self.box
@@ -249,7 +325,8 @@ class MiddleSection:
         return steer(pose, world(self.road, lead, self.target_y))
 
     def observe_cells(self, frame, pose):
-        for centre in parking_cells(frame, self.hfov, self.pitch, self.camera_x):
+        for centre in parking_cells(frame, self.hfov, self.pitch, self.camera_x,
+                                    allow_clipped_pair=bool(self.construction_slots)):
             point = world(pose, *centre)
             if not any(hypot(a-point[0], b-point[1]) < 0.24 for a, b in self.cells):
                 self.cells.append(point)

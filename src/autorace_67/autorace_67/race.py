@@ -52,6 +52,7 @@ class Race:
         self.origin = None
         self.origin_pose = None
         self.green_time = None
+        self.parking_start_path = None
 
     def step(self, frame, scan, travel, now, lane, steer, scan_yaw=0.0):
         if self.origin is None:
@@ -81,6 +82,13 @@ class Race:
             self.stage, v, w, complete = self.middle.step(
                 frame, scan.ranges, scan.angle_min + scan_yaw, scan.angle_increment, travel.pose,
                 travel.speed, now, lane)
+            if self.stage == 'parking_search':
+                if self.parking_start_path is None:
+                    self.parking_start_path = path
+                elif self.middle.construction_slots and path - self.parking_start_path >= 4.0:
+                    # Continue towards the gate if neither bay was confirmed before passing it.
+                    self.stage = 'parking_skipped'
+                    self.section = 'end'
             if complete:
                 self.section = 'end'
         else:
