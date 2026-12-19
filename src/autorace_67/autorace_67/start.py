@@ -96,6 +96,6 @@ class StartSection:
             elif self.stationary_since is None or abs(path_m - self.stationary_at) > 0.005:
                 self.stationary_since = now_s
                 self.stationary_at = path_m
-            elif now_s - self.stationary_since >= 1.0:
+            elif now_s - self.stationary_since >= 1.5:
                 self.stage = 'brake_complete' if ZONE_START_M <= path_m <= ZONE_END_M else 'brake_missed'
         return self.stage, 0.0, self.stage in ('brake_complete', 'brake_missed')

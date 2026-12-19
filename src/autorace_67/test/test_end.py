@@ -94,3 +94,5 @@ def test_odometry_confirms_second_hairpin_even_across_angle_wrap():
     for i in [9, 10]:
         result = section.step(scene(finish=True), 7.1, 0.1, i * 0.1, DRIVE, yaw_rad=-1.5)
     assert result[0] == 'FINISH_CROSS'
+    assert section.step(scene(), 7.56, 0.08, 1.1, DRIVE)[0] == 'FINISH_CROSS'
+    assert section.step(scene(), 7.59, 0.08, 1.2, DRIVE)[0] == 'FINISH_STOP'

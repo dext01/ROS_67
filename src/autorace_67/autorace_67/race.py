@@ -74,6 +74,10 @@ class Race:
         if self.section == 'middle':
             if path < self.construction_after_m:
                 self.stage = 'lane_to_construction'
+                # Bumps at 4.49 and 5.18 m from the start. Keep the cap until
+                # the rear caster has cleared the second bump.
+                if lane and 4.20 <= path <= 5.55 and lane[0] > 0.10:
+                    return 0.10, lane[1] * 0.10 / lane[0]
                 return lane or (0.0, 0.0)
             if self.construction_lateral_m is not None and self.middle.road is None:
                 x, y, yaw = self.origin_pose

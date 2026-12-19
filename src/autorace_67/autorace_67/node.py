@@ -70,7 +70,7 @@ class LaneControl(Node):
                 EndSection(stop_line_y=self.declare_parameter('stop_line_y', 0.63).value,
                            finish_y=self.declare_parameter('finish_y', 0.56).value,
                            finish_min_m=self.declare_parameter('finish_min_m', 0.85).value,
-                           finish_roll_m=self.declare_parameter('finish_roll_m', 0.40).value),
+                           finish_roll_m=self.declare_parameter('finish_roll_m', 0.48).value),
                 construction_after_m=self.declare_parameter('construction_after_m', 7.8).value,
                 construction_lateral_m=self.declare_parameter('construction_lateral_m', 3.46).value)
             self.stage_pub = self.create_publisher(String, '~/stage', 10)

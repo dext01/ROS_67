@@ -116,7 +116,7 @@ def test_enters_free_bay_nose_first_holds_and_returns(occupied):
             break
     assert stage == 'middle_done', (stage, pose, section.__dict__)
     assert abs(pose[1]) < .06 and abs(pose[2]) < .08
-    assert holds[-1] - holds[0] >= 2.0 and backed_out
+    assert holds[-1] - holds[0] >= 2.5 and backed_out
 
 
 def test_bay_choice_needs_positive_marker_and_clear_other_cell():

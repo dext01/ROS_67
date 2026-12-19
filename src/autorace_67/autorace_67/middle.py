@@ -491,7 +491,7 @@ class MiddleSection:
             ):
                 self.hold_since = now if abs(speed) <= 0.01 else None
                 self.hold_pose = pose
-            elif now - self.hold_since >= 2.0:
+            elif now - self.hold_since >= 2.5:
                 self.stage = 'parking_reverse'
             return 0., 0.
         if self.stage == 'parking_reverse':
