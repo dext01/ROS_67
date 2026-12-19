@@ -42,15 +42,15 @@ def test_odometry_hold_restarts_after_motion_and_observation_gap():
     for i in range(4, 12):
         assert section.step(None, 2.65, 0.0, i / 10) == ('brake_hold', 0.0, False)
     section.step(None, 2.66, 0.02, 1.2)
-    for t in (1.3, 1.5, 1.8, 2.0, 2.7, 3.0, 3.3, 3.6):
+    for t in (1.3, 1.5, 1.8, 2.0, 2.7, 3.0, 3.3, 3.6, 3.9, 4.1):
         assert section.step(None, 2.66, 0.0, t) == ('brake_hold', 0.0, False)
-    assert section.step(None, 2.66, 0.0, 3.8) == ('brake_complete', 0.0, True)
+    assert section.step(None, 2.66, 0.0, 4.3) == ('brake_complete', 0.0, True)
 
 
 def test_overshoot_is_reported_after_car_stops():
     section = StartSection()
     start(section)
-    for i in range(4, 18):
+    for i in range(4, 21):
         result = section.step(None, ZONE_END_M + 0.05, 0, i / 10)
     assert result == ('brake_missed', 0.0, True)
 
@@ -75,7 +75,7 @@ def test_timed_straight_with_simple_acceleration_model():
     assert stage == 'brake_complete'
     assert ZONE_START_M <= path <= ZONE_END_M
     assert stopped_t - gate_t <= 12
-    assert t - stopped_t >= 1.0 - dt  # speed tolerance is 0.01 m/s
+    assert t - stopped_t >= 1.5 - dt  # speed tolerance is 0.01 m/s
 
 
 @pytest.mark.parametrize('kwargs', [{'light_roi': (0.8, 0.2, 0.1, 0.7)},

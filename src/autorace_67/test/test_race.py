@@ -92,3 +92,20 @@ def test_passes_unconfirmed_parking_to_approach_gate():
     assert race.stage == 'parking_skipped'
     assert race.step(None, scan, travel, 132.0, lane, None) == (0.12, 0.0)
     end.step.assert_called_once()
+
+
+def test_bump_limit_preserves_curvature_and_stops_on_lane_loss():
+    race = Race(Mock(), Mock(), Mock(), construction_after_m=7.8)
+    race.section = 'middle'
+    race.origin = 0.0
+    travel = Travel()
+    lane = (0.14, -0.07)
+    for distance in (4.20, 4.49, 5.18, 5.55):
+        travel.distance = distance
+        command = race.step(None, None, travel, 30.0, lane, None)
+        assert command == pytest.approx((0.10, -0.05))
+        assert race.step(None, None, travel, 30.1, None, None) == (0.0, 0.0)
+        slow = (0.08, 0.03)
+        assert race.step(None, None, travel, 30.2, slow, None) == slow
+    travel.distance = 5.56
+    assert race.step(None, None, travel, 40.0, lane, None) == lane

@@ -86,7 +86,7 @@ def _finish_checks(white, near_y):
 
 class EndSection:
     def __init__(self, *, stop_line_y=0.63, finish_y=0.56,
-                 finish_min_m=0.85, finish_roll_m=0.40):
+                 finish_min_m=0.85, finish_roll_m=0.48):
         """Row thresholds are frame fractions. Distances are wheel odometry metres."""
         if not (0 < stop_line_y < 0.95 and 0 < finish_y < 0.95
                 and isfinite(finish_min_m) and finish_min_m > 0
