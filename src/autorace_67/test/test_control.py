@@ -82,3 +82,120 @@ def test_construction_guard_checks_swept_body_and_wheels():
     assert construction_obstacle(np.array([[0.11, 0.02]]), 0.13, 0.0)
     assert construction_obstacle(np.array([[-0.18, 0.11]]), 0.0, -0.8)
     assert construction_obstacle(np.array([[0.0, 0.115]]), 0.0, 0.0)
+
+
+@pytest.mark.parametrize('offset', [-36, 0, 36])
+def test_robocar10_paired_tapes(offset):
+    from pathlib import Path
+
+    import yaml
+
+    from autorace_67.control import paired_tape_error
+
+    path = Path(__file__).parents[1] / 'config' / 'robocar10.yaml'
+    cfg = yaml.safe_load(path.read_text())['lane_control']['ros__parameters']
+    colours = [(tuple(cfg[k + '_low']), tuple(cfg[k + '_high'])) for k in ('yellow', 'white')]
+    frame = np.full((480, 640, 3), 65, dtype=np.uint8)
+    for x in range(0, 640, 160):
+        frame[395:440, x:x + 80] = 220
+    assert paired_tape_error(frame, *colours) is None
+    for side, colour in [(-1, (140, 171, 210)), (1, (201, 210, 218))]:
+        for y in range(270, 325):
+            centre = round(320 + offset + side * (153 + 3.75 * (y - 290)))
+            frame[y, max(0, centre - 8):centre + 8] = colour
+        if side == -1:
+            assert paired_tape_error(frame, *colours) is None
+    assert paired_tape_error(frame, *colours) == pytest.approx(-offset / 320, abs=.005)
+    frame[275:325, 320:] = 190
+    assert paired_tape_error(frame, *colours) is None
+    assert paired_tape_error(frame, *colours, single_tape_fallback=True) is None
+
+
+@pytest.mark.parametrize('side', [-1, 1])
+def test_robocar10_paired_tapes_single_fallback_on_turns(side):
+    from pathlib import Path
+
+    import yaml
+
+    from autorace_67.control import paired_tape_error
+
+    path = Path(__file__).parents[1] / 'config' / 'robocar10.yaml'
+    cfg = yaml.safe_load(path.read_text())['lane_control']['ros__parameters']
+    colours = [(tuple(cfg[k + '_low']), tuple(cfg[k + '_high'])) for k in ('yellow', 'white')]
+    frame = np.full((480, 640, 3), 65, dtype=np.uint8)
+    colour = (140, 171, 210) if side == -1 else (201, 210, 218)
+    offset = 24 * side
+    for y in range(270, 325):
+        centre = round(320 + offset + side * (153 + 3.75 * (y - 290)))
+        frame[y, max(0, centre - 8):centre + 8] = colour
+    assert paired_tape_error(frame, *colours) is None
+    assert paired_tape_error(frame, *colours, single_tape_fallback=True) == pytest.approx(
+        -offset / 320, abs=0.01)
+
+
+@pytest.mark.parametrize('horizon', [202., 249.2])
+def test_tape_geometry_two_camera_heights(horizon):
+    from autorace_67.control import paired_tape_error
+    frame = np.full((480, 640, 3), 60, np.uint8)
+    for row in range(int(horizon)+26, int(horizon)+74):
+        offset = int(3.75*(row-horizon))
+        for x, colour in [(320-offset, (0,190,245)), (320+offset, (230,230,230))]:
+            frame[row, x-7:x+7] = colour
+    assert abs(paired_tape_error(frame, HSV_YELLOW, HSV_WHITE, horizon=horizon)) < .01
+    assert paired_tape_error(frame, HSV_YELLOW, HSV_WHITE, horizon=0.) is None
+
+
+def test_second_lane_across_white_border_needs_dark_inside():
+    from autorace_67.control import paired_tape_error
+    frame = np.full((480, 640, 3), 65, np.uint8)
+    for row in range(231, 274):
+        x = int(382+3.5*(row-231))
+        frame[row, x:x+14] = 225
+        frame[row, x+42:x+64] = 222
+    assert paired_tape_error(frame, HSV_YELLOW, HSV_WHITE, True, horizon=202.) is not None
+    frame[:, :] = 210
+    assert paired_tape_error(frame, HSV_YELLOW, HSV_WHITE, True, horizon=202.) is None
+
+def test_robocar10_yellow_brake_stripes_keep_right_white_fallback():
+    from pathlib import Path
+
+    import yaml
+
+    from autorace_67.control import paired_tape_error
+
+    path = Path(__file__).parents[1] / 'config' / 'robocar10.yaml'
+    cfg = yaml.safe_load(path.read_text())['lane_control']['ros__parameters']
+    colours = [(tuple(cfg[k + '_low']), tuple(cfg[k + '_high'])) for k in ('yellow', 'white')]
+    frame = np.full((480, 640, 3), 65, dtype=np.uint8)
+    # Wide transverse yellow brake stripes pushing yellow occupancy above 0.25.
+    frame[284:302, 80:460] = (140, 171, 210)
+    frame[308:320, 80:460] = (140, 171, 210)
+    # Clean right white tape remains intact.
+    for y in range(270, 325):
+        centre = round(320 + (153 + 3.75 * (y - 290)))
+        frame[y, max(0, centre - 8):centre + 8] = (201, 210, 218)
+    assert paired_tape_error(frame, *colours, single_tape_fallback=True) == pytest.approx(0.0, abs=0.02)
+
+
+def test_slow_slalom_side_clearance():
+    from types import SimpleNamespace
+    from autorace_67.control import slalom_scan_fault
+    s = SimpleNamespace(angle_min=-np.pi, angle_increment=np.pi/180,
+                        range_min=.05, range_max=8., ranges=[2.]*360)
+    def check(v=.08, w=0.):
+        return slalom_scan_fault(s,np.pi,-.13,v,w)
+    for sign in (-1,1):
+        s.ranges=[2.]*360
+        s.ranges[sign*29]=.33
+        assert check() is None
+        assert check(.1)=='obstacle'
+        assert check(0.)=='obstacle'
+        assert check(-.05)=='obstacle'
+        assert check(.08,sign*.36)=='obstacle'
+        s.ranges[0]=.349
+        assert check()=='obstacle'
+        s.ranges[0]=float('nan')
+        assert check()=='scan_invalid'
+        s.ranges[0]=2.
+        s.ranges[sign*29]=.26
+        assert check()=='obstacle'

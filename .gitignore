@@ -5,3 +5,16 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 bags/
+
+# Local operator sessions and ROS recordings
+panel.lock
+telemetry-10/
+robocar_logs/
+sprint_overlay/
+*.mcap
+*.db3
+*.log
+*.py[cod]
+.venv/
+.env
+.env.*

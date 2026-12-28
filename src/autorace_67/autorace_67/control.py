@@ -19,6 +19,102 @@ def tape_x(mask):
     return None
 
 
+def paired_tape_error(bgr, yellow, white, single_tape_fallback=False, *, horizon=249.2):
+    """Robocar 10: fit paired tape centres above the start checkerboard."""
+    height, width = bgr.shape[:2]
+    # Horizon is the row of vanishing lane width at 480p. A tilt moves
+    # both the search band and its expected cross-section together.
+    if not isfinite(horizon) or not 140 <= horizon <= 320:
+        return None
+    top, bottom = [round(height * (horizon + d) / 480) for d in (29.2, 72.4)]
+    if bottom <= top:
+        return None
+    hsv = cv2.cvtColor(bgr[top:bottom], cv2.COLOR_BGR2HSV)
+    masks = [cv2.inRange(hsv, *bounds) for bounds in (yellow, white)]
+
+    def stripes(row):
+        edges = np.flatnonzero(np.diff(np.r_[False, row != 0, False])).reshape(-1, 2)
+        return [(a + b - 1) / 2 for a, b in edges if .009 * width <= b - a <= .055 * width]
+
+    centres = []
+    samples = []
+    single_left = []
+    single_right = []
+    for y in range(0, bottom - top, 3):
+        # Measured separation of tape centres: 306 px at y=290, 531 at y=320.
+        expected = (7.5 * ((y + top) * 480 / height - horizon)) * width / 640
+        left, right = (stripes(mask[y]) for mask in masks)
+        samples.append((y, expected, left, right))
+        pairs = [(l + r) / 2 for l in left for r in right if abs(r - l - expected) < .09 * expected]
+        if len(pairs) == 1:
+            centres.append(pairs[0])
+        elif single_tape_fallback:
+            if len(left) == 1 and not right:
+                single_left.append(left[0] + expected / 2)
+            elif len(right) == 1 and not left:
+                single_right.append(right[0] - expected / 2)
+    if len(centres) >= 6:
+        centre = np.median(centres)
+        if np.median(np.abs(np.asarray(centres) - centre)) > width * .025:
+            return None
+        return float(np.clip(1 - 2 * centre / width, -1.0, 1.0))
+    # Allow modest pitch changes only with two converging, consistent edges.
+    pairs = []
+    for y, expected, left, right in samples:
+        candidates = [(l, r) for l in left for r in right
+                      if .78 * expected < r - l < 1.22 * expected]
+        if len(candidates) == 1:
+            pairs.append((y, *candidates[0]))
+    if len(pairs) >= 8:
+        rows, left, right = np.array(pairs).T
+        split = len(rows) // 2
+        span = np.median(rows[split:]) - np.median(rows[:split])
+        separation = right - left
+        growth = np.median(separation[split:]) - np.median(separation[:split])
+        mid = (left + right) / 2
+        if (4 < growth / span * height / width * 640 / 480 < 11
+                and np.median(abs(mid - np.median(mid))) < width * .025):
+            return float(np.clip(1 - 2 * np.median(mid) / width, -1., 1.))
+    if single_tape_fallback:
+        # Guard against wide glare/flooding on the opposite colour mask.
+        y_occ = float(np.mean(masks[0] != 0))
+        w_occ = float(np.mean(masks[1] != 0))
+        chosen = None
+        if len(single_left) >= 6 and w_occ < 0.20:
+            chosen = single_left
+        elif len(single_right) >= 6 and w_occ < 0.20:
+            chosen = single_right
+        if chosen is not None:
+            centre = np.median(chosen)
+            if np.median(np.abs(np.asarray(chosen) - centre)) <= width * .03:
+                return float(np.clip(1 - 2 * centre / width, -1.0, 1.0))
+        # The adjacent return lane can create a second white stripe.
+        # Keep only a widening right edge with a continuous dark inner margin.
+        track = []
+        for y, _, _, right in samples:
+            candidates = []
+            for x in right:
+                if not .54*width < x < .97*width:
+                    continue
+                inner = hsv[y, int(x-.10*width):int(x-.035*width), 2]
+                if inner.size and np.mean(inner < 155) > .85:
+                    candidates.append(x)
+            if len(candidates) == 1:
+                track.append((y, candidates[0]))
+        if len(track) >= 10 and w_occ < .20:
+            ys, xs = np.asarray(track).T
+            slope, intercept = np.polyfit(ys, xs, 1)
+            residual = abs(xs - slope*ys - intercept)
+            estimate = xs - 3.75*((ys+top)*480/height - horizon)*width/640
+            if (2.35 < slope*height/width*640/480 < 5.3
+                    and np.max(residual) < width*.009
+                    and (not centres or abs(np.median(estimate)-np.median(centres)) < .05*width)
+                    and np.ptp(estimate) < width*.065
+                    and .24*width < np.median(estimate) < .76*width):
+                return float(1 - 2*np.median(estimate)/width)
+    return None
+
+
 def lane_error(bgr, yellow, white, lane_width):
     """Positive error means the lane centre is left of the optical axis."""
     height, width = bgr.shape[:2]
@@ -152,3 +248,58 @@ class GroundLane:
             return None
         heading = np.median([atan2(y, self.forward[i]) for i, y in near])
         return float(np.clip(heading, -1.0, 1.0))
+
+
+def box_sweep_blocked(points, linear, angular, margin=.005, steps=12):
+    """Drive axle frame. Full 231 mm rear overhang, including the side away from the turn."""
+    if not np.isfinite((linear, angular)).all() or not len(points):
+        return True
+    # Only for low-speed construction, never replace the independent front guard.
+    x, y = points.T
+    near = (x > -.36) & (x < .23) & (np.abs(y) < .26)
+    if not near.any():
+        return False
+    x, y = x[near], y[near]
+    t = np.arange(steps+1)[:, None] * .05
+    a = angular*t
+    c, s = np.cos(a), np.sin(a)
+    dx = linear*t if abs(angular) < 1e-5 else linear*s/angular
+    dy = 0. if abs(angular) < 1e-5 else linear*(1.-c)/angular
+    along = c*(x-dx) + s*(y-dy)
+    side = -s*(x-dx) + c*(y-dy)
+    return bool(np.any((along >= -.231-margin) & (along <= .048+margin)
+                       & (np.abs(side) <= .11025+margin)))
+
+
+def slalom_scan_fault(scan, yaw, laser_x, linear, angular):
+    """Keep 35 cm forward range, filtering only lateral points outside the swept corridor."""
+    start = scan.angle_min + yaw
+    args = (scan.ranges, start, scan.angle_increment, scan.range_min, scan.range_max)
+    reason = scan_fault(*args)
+    if (reason != 'obstacle' or not 0 < linear <= .09 or not abs(angular) <= .36
+            or abs(yaw-pi) > .001 or laser_x != -.13):
+        return reason
+    # Revalidate the full sector. scan_fault may return on the first obstacle.
+    ranges = np.asarray(scan.ranges, dtype=float)
+    angles = start + np.arange(len(ranges)) * scan.angle_increment
+    front = np.cos(angles) >= cos(pi/6)
+    if np.any(front & (~(ranges >= scan.range_min) |
+                       ((ranges > scan.range_max) & np.isfinite(ranges)))):
+        return 'scan_invalid'
+    valid = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max)
+    if scan_fault(np.maximum(ranges, .35), *args[1:]) is not None:
+        return 'scan_invalid'
+    x = laser_x + ranges[valid]*np.cos(angles[valid])
+    y = ranges[valid]*np.sin(angles[valid])
+    # Drive axle coordinates; measured half width 110.25 mm plus 25 mm.
+    # Pad the entire rectangle, including the rear overhang. Project both
+    # the chassis and the forward safety corridor through 0.6 s of turning.
+    for t in (0., .1, .2, .3, .4, .5, .6):
+        a = angular*t
+        dx = linear*t if abs(angular)<1e-5 else linear*sin(a)/angular
+        dy = 0. if abs(angular)<1e-5 else linear*(1-cos(a))/angular
+        u = cos(a)*(x-dx)+sin(a)*(y-dy)
+        v = -sin(a)*(x-dx)+cos(a)*(y-dy)
+        if np.any((u >= -.238) & (u <= .22) & (np.abs(v) <= .136)):
+            return 'obstacle'
+    return None

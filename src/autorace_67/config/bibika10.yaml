@@ -1,0 +1,215 @@
+# AutoRace 2026 full-circuit real track parameters (Robot 10 candidate from Robot 00)
+
+# Speeds (m/s) & turn limits (rad/s)
+# speed_sprint is used ONLY on the initial straight to the 5 yellow stripes
+speed_sprint: 0.30
+speed_bumps_straight: 0.18
+# Path length since the stop at the stripes, including the first turn.
+# Run 130647: rear wheel stopped at 3.203 m. Clear the 75 mm ridge plus 10 cm.
+bumps_straight_start_m: 0.95
+bumps_straight_end_m: 3.38
+speed_straight: 0.10
+speed_turn_mid: 0.075
+speed_turn_sharp: 0.062
+speed_turn_pivot: 0.055
+max_turn: 0.35
+
+# Anti-stall boost in tight turns (prevents motor deadzone stall in zig-zag)
+stall_detect_s: 0.70
+stall_boost_s: 0.40
+stall_boost_v: 0.088
+
+# Stage 1: Straight sprint to 5 stripes (gyro + gentle vision fusion)
+k_yaw_straight: 1.20
+k_vis_straight: 0.42
+vis_clamp_straight: 0.16
+max_turn_straight: 0.24
+
+# Stage 3 / General lane following: curves, bumps, zig-zag, hairpins
+kp_curve: 0.95
+kd_gyro: 0.10
+err_alpha: 0.55
+err_max_jump: 0.35
+blind_straight_s: 0.70
+# Пределы «вслепую» считаются по времени ДВИЖЕНИЯ и по пути. Время стоянки после
+# паузы не расходует 2,2 с. Это наиболее вероятная (не доказанная) причина остановки
+# 26.12 в 17:44: таймер мог истечь раньше, чем робот тронулся.
+blind_stop_s: 2.20
+blind_stop_m: 0.24
+blind_total_stop_s: 12.0
+# Сразу после паузы на полосах, пока полоса не подтверждена: прямо по курсу не дальше
+# 0,40 м (меньше exit_unconfirmed_m) и не дольше 4,5 с движения.
+blind_exit_stop_s: 4.5
+blind_exit_stop_m: 0.40
+
+# Помощь при трогании: если команда есть, а одометрия 0,25 с показывает стоянку,
+# запросить скорость из уже разрешённого окна runtime (0,18 на BUMPS_ZIGZAG,
+# 0,17 на INNER_TO_GATE/TO_FINISH), пока робот не поедет. Не дольше launch_max_s.
+launch_assist: true
+launch_mps: 0.18
+launch_detect_s: 0.25
+launch_max_s: 1.6
+launch_cooldown_s: 0.6
+launch_release_mps: 0.05
+launch_attempts: 2
+launch_timeout_s: 6.0
+
+# Vision geometry & thresholds (calibrated for Robocar 10 upward camera pitch)
+target_x: 320.0
+row_shift_px: -25
+road_red_max: 158
+paired_straight: true
+stripes_roi: [180, 300, 460, 430]
+stripes_min_frac: 0.045
+stripes_min_rows: 6
+stripes_min_dist_m: 1.30
+stripes_roll_in_m: 0.40
+stripe_stop_margin_m: 0.16
+exit_curvature_max: 2.4
+exit_unconfirmed_m: 0.48
+stripes_vertical_shift_px: 50  # additional search above and below nominal stripe ROI
+stripes_pause_s: 1.15
+
+# Traffic light (--wait-light)
+light_roi: [55, 145, 185, 240]
+green_min_g: 145
+green_diff_r: 35
+green_diff_b: 25
+green_min_pixels: 2
+
+# Lidar geometry & emergency bumper
+laser_x_offset: -0.13
+camera_timeout_s: 0.45
+bumper_stop_m: 0.24
+bumper_half_y: 0.125
+
+# Stage 4: Construction boxes slalom (Follow-the-Gap lidar + backup-pivot recovery)
+boxes_min_s_after_m: 3.30
+boxes_detect_m: 0.78
+boxes_half_y: 0.25
+boxes_yaw_tol_rad: 0.22
+slalom_lat_amp: 0.165
+slalom_box_spacing: 0.49
+slalom_speed: 0.082
+slalom_turn_speed: 0.062
+slalom_max_turn: 0.36
+slalom_k_lat: 2.60
+slalom_k_yaw: 1.85
+slalom_repulse_y: 0.185
+slalom_recover_m: 0.145
+slalom_recover_back_m: 0.13
+slalom_recover_max: 3
+slalom_bumper_m: 0.095
+slalom_bumper_half_y: 0.088
+# Траектория между блоками (slalom.py). false возвращает прежний регулятор BumpLine.
+slalom_path: true
+# Центр ведущей оси держится в 19 см от внутреннего края блока (было 17,1). Защитный коридор
+# узла 13,6 см, остальное — запас на задний угол корпуса при повороте.
+slalom_clear_m: 0.19
+# После середины блока ещё 3 см ровно, потом поворот к следующему. Корпус за осью длиной
+# 23,1 см: при повороте сразу задний угол проходил в 2,5–3 см от блока, с этим участком
+# в модели 4–6 см. Больше 3 см нельзя: при шаге блоков 0,43 м не хватает места на переход.
+slalom_hold_m: 0.03
+slalom_path_k_lat: 3.2
+slalom_path_k_yaw: 2.2
+# Ранний вход: пара блоков видна лидаром на выходе из зигзага.
+slalom_early_heading_rad: 0.55
+slalom_early_min_m: 0.45
+slalom_early_max_m: 0.95
+
+# Stage 5: Front-in parking + >=2s pause + yaw-stabilized reverse exit
+# No. 10, direct route past both bays to the barrier and finish.
+skip_parking: true
+park_left_only: false
+park_min_s_after_slalom: 1.75
+park_blue_roi: [0, 235, 220, 385]
+park_blue_min_frac: 0.05
+# Шаг клеток нужен только для предварительной точки поворота от разделителя.
+park_bay_spacing: 0.54
+# Blue interior measured on the track. The separate divider pitch stays 54 cm.
+park_blue_width_m: 0.52
+park_blue_length_m: 0.68
+# Fit on the 640x480 start frames of Robocar 10. Effective parameters, not a factory calibration.
+park_focal_px: 241.76
+park_horizon_px: 247.60
+# One bounded pitch estimate while stationary, locked before the signal cycle.
+auto_start_pitch: false
+# Camera of No. 10 on the start straight, Dec 28. Only for fixed mode.
+fixed_start_horizon_px: 199.0
+# No. 10, manual roll 2026-12-28. Effective ground projection at the left
+# edge (divider) and in the centre (bay) on the fixed 640x480 camera only.
+park_fixed_divider_px: 195.0
+park_fixed_borders_px: 196.0
+# Height (m), cx, cy (px), yaw to the right, roll (rad), radial division terms k1,k2.
+park_lens: [0.09363, 315.55, 234.37, 0.06166, -0.00373, 0.01915, 0.01083]
+park_coast_m: 0.045
+park_arc_east_m: 0.14
+park_pivot_v: 0.055
+park_pivot_w: 0.32
+# From the end of the turn, measured along the bay. The rear edge is
+# 23.1 cm behind the drive axle. Leave the original lane along the same path.
+park_entry_dist: 0.58
+# Было 0.24. Защита узла останавливает попытку, если что-то ближе 0,35 м от лидара, то есть
+# 0,22 м от оси. При 0,24 запас был 2 см, и накат после команды «стоп» его съедал: так в 17:01
+# стоянка кончилась аварийной остановкой через 0,35 с. При 0,29 запас 7 см.
+park_front_stop_m: 0.29
+park_pause_s: 2.30
+# Было -0.085. На -0,085 м/с привод 26.12 стоял 2,1–2,5 с перед выездом: тяги не хватало
+# стронуть колёса. Предел runtime для заднего хода тот же, -0,10 м/с.
+park_reverse_v: -0.10
+park_reverse_limit_m: 0.82
+park_reverse_k_yaw: 1.65
+
+# Stage 6: Inner hairpin & barrier gate (40 cm lane)
+# Additional speed only on clear road, never through the gate or at the line.
+post_park_straight_mps: 0.17
+post_park_curve_mps: 0.12
+post_park_clear_m: 0.85
+# До этой отметки на восток от начала поиска клетки робот ещё не в шпильке к шлагбауму.
+# В 13:41 и в модели поворот начинался на 2,3–2,4 м. Раньше при курсе правее −7° робот
+# возвращается к востоку по гироскопу, а не докручивает вправо.
+hairpin_min_east_m: 2.0
+gate_min_s_after_park: 2.15
+gate_lane_scale: 0.65
+gate_stopline_roi: [200, 280, 440, 420]
+gate_red_roi: [175, 185, 405, 345]
+gate_red_closed_px: 120
+gate_red_close_stop_px: 260
+gate_wait_timeout_s: 35.0
+# Шлагбаум (правило описано в autorace_67/gate.py).
+# Лидар видит не стрелу (она на 50 мм), а флажок на её конце. Флажок стоит сбоку от оси
+# полосы: 26.12 в 13:41 — в 5–12 см справа от оси робота на 0,50–0,54 м. Поэтому его ищем
+# по всей ширине полосы и на всей разрешённой дальности остановки (нос до 40 см от линии).
+gate_flag_half_m: 0.20        # поперёк от оси робота, м (в BumpLine было 0,065)
+gate_flag_x_max_m: 0.90       # вперёд от ведущей оси, м (в BumpLine было 0,58)
+# Сколько сканов флажок должен быть виден, чтобы стрела считалась опущенной (10 сканов в секунду).
+gate_flag_seen_scans: 5
+# Коридор корпуса: полуширина робота 0,11 м плюс запас. Пока в нём есть хоть одна точка
+# лидара, робот стоит. Он же используется для запасной остановки по лидару перед стрелой.
+gate_body_half_m: 0.15
+# Запасная остановка по лидару: на каком расстоянии от ведущей оси до флажка вставать, если
+# камера не увидела стоп-линию. 0,38 (линия) + 0,048 (нос) + выбег. В BumpLine было 0,38.
+gate_lidar_stop_m: 0.50
+# Сколько новых сканов подряд должны подтвердить, что проезд открыт.
+gate_open_scans: 4
+# false: если лидар флажка не видел, робот стоит до тайм-аута (gate_wait_timeout_s).
+# true: в этом случае разрешено ехать по камере (красное было и упало ниже 42 %, в коридоре
+# корпуса пусто). Это проезд по пропаданию красного, поэтому включать только осознанно,
+# если на трассе выяснится, что флажок лидару не виден. Красный фон за стрелой обманывает
+# камеру в обе стороны.
+gate_camera_only_open: false
+
+# Stage 7: Second hairpin & finish line
+finish_min_s_after_gate: 2.10
+finish_roi: [48, 225, 592, 478]
+# Проекция для выхода из шпильки. Камера 640 × 480, горизонт из профиля №10.
+finish_focal_px: 215.0
+finish_horizon_px: 195.0
+finish_white_min: 165
+# Keep the trailing drive wheel past the far edge and the rear caster before the near edge.
+finish_clearance_m: 0.016
+finish_approach_mps: 0.080
+finish_fallback_east_m: 0.90
+
+# Logging
+image_log_period_s: 1.0

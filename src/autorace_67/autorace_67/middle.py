@@ -171,6 +171,97 @@ def parking_cells(frame, hfov, pitch, camera_x, *, allow_clipped_pair=False):
     return cells
 
 
+def parking_mouth(frame, hfov, pitch, camera_x):
+    """Find the centre T on the dashed boundary, with blue pavement to its left."""
+    h, w = frame.shape[:2]
+    f = w / (2 * tan(hfov / 2))
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    y0 = max(0, int(h/2 - f*tan(pitch) + .02*h))
+    crop = hsv[y0:int(.8*h), :int(.48*w)]
+    if not crop.size:
+        return []
+    bright = cv2.inRange(crop, (0, 0, 168), (179, 80, 255))
+    marks = []
+    for x, y, width, height, area in cv2.connectedComponentsWithStats(bright)[2][1:]:
+        if not (.013*w < width < .20*w and 1 <= height < .055*h
+                and width >= 2*height and area >= 8):
+            continue
+        marks.append((x, y, width, height))
+    # The divider extends rightward from the dashed edge into the lane.
+    # Require paint on both sides of the joint and one unambiguous candidate.
+    if not 3 <= len(marks) <= 24:
+        return []
+    candidates = []
+    for x, y, width, height in marks:
+        if width < .055*w or x < .055*w:
+            continue
+        u, v = x + .22*width, y + .5*height
+        before = [(a+b/2, c+d/2) for a,c,b,d in marks
+                  if a+b < x and c > v and b <= .86*width]
+        after = [(a+b/2, c+d/2) for a,c,b,d in marks
+                 if a > u and c+d < y and b <= .75*width]
+        if not any(abs(v - (yc+(u-xc)*(yd-yc)/(xd-xc))) < .012*h
+                   for xc,yc in before for xd,yd in after):
+            continue
+        patch = crop[y:y+int(.025*h), max(0,x-int(.12*w)):x]
+        blue = cv2.inRange(patch, (90, 75, 55), (135, 255, 255))
+        if cv2.countNonZero(blue) < .35*blue.size:
+            continue
+        r = (v+y0-h/2)/f
+        down = sin(pitch) + cos(pitch)*r
+        if down <= .035:
+            continue
+        depth = .103/down
+        forward = camera_x + depth*(cos(pitch)-sin(pitch)*r)
+        lateral = depth*(w/2-u)/f
+        if .46 < forward < 1.55 and .18 < lateral < .62:
+            candidates.append((forward, lateral))
+    if len(candidates) != 1:
+        return []
+    x, y = candidates[0]
+    return [(x-.27, y+.34), (x+.27, y+.34)]
+
+
+def divider_cells(frame, hfov, pitch, camera_x):
+    """Project three white bay boundaries into metres on the left of the lane."""
+    h, w = frame.shape[:2]
+    f = w / (2 * tan(hfov / 2))
+    white = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV),
+                        (0, 0, 165), (179, 65, 255))
+    # Exclude walls above the horizon and long lane tapes parallel to travel.
+    white[:max(0, int(h/2 - f*tan(pitch)))] = 0
+    lines = cv2.HoughLinesP(white, 1, np.pi/360, max(9, w//40),
+                            minLineLength=w*.045, maxLineGap=max(2, w//110))
+    if lines is None:
+        return []
+    edges = []
+    for line in lines[:160, 0]:
+        u, v = line.astype(float).reshape(2, 2).T
+        down = sin(pitch) + cos(pitch)*(v-h/2)/f
+        if down.min() < .04:
+            continue
+        scale = .103 / down
+        x = camera_x + scale*(cos(pitch) - sin(pitch)*(v-h/2)/f)
+        y = scale*(w/2-u)/f
+        if (x.min() > .2 and x.max() < 2.6 and .12 < y.min() < .52
+                and .55 < y.max() < 1.18 and np.ptp(y) > .32
+                and np.ptp(x) < .20*np.ptp(y)):
+            edges.append((float(x.mean()), float(y.min()), float(y.max())))
+    groups = []
+    for edge in sorted(edges):
+        if not groups or edge[0] - groups[-1][0][0] > .10:
+            groups.append([])
+        groups[-1].append(edge)
+    if len(groups) != 3:
+        return []
+    x, lo, hi = np.array([np.median(g, axis=0) for g in groups]).T
+    if not (np.all((np.diff(x) > .43) & (np.diff(x) < .64))
+            and np.ptp(lo) < .17 and np.ptp(hi) < .20):
+        return []
+    y = float(np.median(lo + hi) / 2)
+    return [((a + b)/2, y) for a, b in zip(x, x[1:])]
+
+
 def parking_axis(frame, hfov, pitch, camera_x):
     """Estimate the bay centre and direction from its painted blue floor."""
     height, width = frame.shape[:2]
@@ -230,7 +321,7 @@ def parking_axis(frame, hfov, pitch, camera_x):
 
 class MiddleSection:
     def __init__(self, hfov_deg=115., camera_pitch_deg=0., camera_x=0., scan_x=0.,
-                 construction_slots=()):
+                 construction_slots=(), parking_dividers=False):
         if not (0 < hfov_deg < 175 and abs(camera_pitch_deg) < 45
                 and isfinite(camera_x) and isfinite(scan_x)):
             raise ValueError('Invalid camera or lidar calibration')
@@ -238,6 +329,7 @@ class MiddleSection:
         self.pitch = np.deg2rad(camera_pitch_deg)
         self.camera_x = camera_x
         self.scan_x = scan_x
+        self.parking_dividers = parking_dividers
         self.construction_slots = tuple(construction_slots)
         if self.construction_slots and (
             len(self.construction_slots) != 3 or not all(map(isfinite, self.construction_slots))
@@ -254,6 +346,7 @@ class MiddleSection:
         self.matches = 0
         self.seen_flank = False
         self.cells = []
+        self.mouth_candidate = None
         self.free_votes = 0
         self.free_choice = None
         self.hold_since = None
@@ -271,6 +364,7 @@ class MiddleSection:
         if self.last_time is not None and (now_s <= self.last_time or now_s-self.last_time > 0.4):
             self.hold_since = None
             self.free_votes = self.matches = 0
+            self.mouth_candidate = None
             self.last_time = now_s
             return self.stage, 0., 0., False
         self.last_time = now_s
@@ -387,8 +481,25 @@ class MiddleSection:
         return steer(pose, world(self.road, lead, self.target_y))
 
     def observe_cells(self, frame, pose):
-        for centre in parking_cells(frame, self.hfov, self.pitch, self.camera_x,
-                                    allow_clipped_pair=bool(self.construction_slots)):
+        centres = parking_cells(frame, self.hfov, self.pitch, self.camera_x,
+                                allow_clipped_pair=bool(self.construction_slots)
+                                and not self.parking_dividers)
+        if self.parking_dividers and len(centres) != 2:
+            projected = divider_cells(frame, self.hfov, self.pitch, self.camera_x)
+            if projected:
+                self.mouth_candidate = None
+                centres = projected
+            elif not centres and not self.cells:
+                pair = parking_mouth(frame, self.hfov, self.pitch, self.camera_x)
+                observed = [world(pose, *pt) for pt in pair]
+                previous = self.mouth_candidate
+                self.mouth_candidate = observed
+                if observed and previous and all(hypot(x-a, y-b) < .065
+                        for (x,y), (a,b) in zip(observed, previous)):
+                    centres = pair
+        if centres:
+            self.mouth_candidate = None
+        for centre in centres:
             point = world(pose, *centre)
             if not any(hypot(a-point[0], b-point[1]) < 0.24 for a, b in self.cells):
                 self.cells.append(point)

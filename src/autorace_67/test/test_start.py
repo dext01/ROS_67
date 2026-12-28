@@ -79,7 +79,101 @@ def test_timed_straight_with_simple_acceleration_model():
 
 
 @pytest.mark.parametrize('kwargs', [{'light_roi': (0.8, 0.2, 0.1, 0.7)},
-                                    {'sprint_mps': 1.0}, {'brake_lead_m': 0.25}])
+                                    {'sprint_mps': 1.0}, {'brake_lead_m': 0.25},
+                                    {'stop_frames': 0}])
 def test_config(kwargs):
     with pytest.raises(ValueError):
         StartSection(**kwargs)
+
+
+def test_stop_frames_debounce_ignores_stray_red_frames():
+    section = StartSection(stop_frames=3)
+    sequence = ([light(RED)] * 2 + [light(GREEN)] * 4 + [light(RED)]
+                + [light(GREEN)] * 4)
+    for i, frame in enumerate(sequence):
+        assert section.step(frame, 0, 0, i / 15) == ('wait_green', 0.0, False)
+    base = len(sequence)
+    for i in range(3):
+        assert section.step(light(RED), 0, 0, (base + i) / 15) == ('wait_green', 0.0, False)
+    for i in range(2):
+        assert section.step(light(GREEN), 0, 0, (base + 3 + i) / 15) == ('wait_green', 0.0, False)
+    assert section.step(light(GREEN), 0, 0, (base + 5) / 15) == ('sprint', section.sprint_mps, False)
+
+
+def test_green_led_with_clipped_core_and_continuous_green():
+    from autorace_67.start import _light
+    roi = (.122, .435, .156, .505)
+    frame = np.zeros((480, 640, 3), np.uint8)
+    cv2.circle(frame, (86, 233), 3, GREEN, 1)
+    frame[233, 83] = 0
+    assert _light(frame, roi)[1] is not None
+    section = StartSection(light_roi=roi, stop_frames=3)
+    for i in range(20):
+        assert section.step(frame, 0, 0, i/15)[0] == 'wait_green'
+    for i, colour in enumerate([RED]*4 + [AMBER]*3 + [GREEN]*3):
+        frame.fill(0)
+        cv2.circle(frame, (86, 233), 4, colour, -1)
+        assert section.step(frame, 0, 0, (20+i)/15)[0] == ('sprint' if i == 9 else 'wait_green')
+
+
+def test_physical_colour_cycle_and_brake_approach():
+    from autorace_67.start import brake_stripes
+    section = StartSection(light_roi=(.115, .427, .163, .51), stop_frames=3,
+                           visual_brake=True, sprint_mps=.14)
+    frame = np.zeros((480, 640, 3), np.uint8)
+    for i, colour in enumerate([GREEN]*5 + [RED]*3 + [AMBER]*3 + [GREEN]*3):
+        cv2.circle(frame, (86, 233), 4, colour, -1)
+        state, v, done = section.step(frame, 0., 0., i/15)
+        assert v == (0. if i < 13 else .14)
+    frame[344:354, 80:560] = AMBER
+    assert not brake_stripes(frame)
+    frame[415:434, 80:560] = AMBER
+    assert brake_stripes(frame)
+    assert section.step(frame, 1.9, .14, 1.)[1] == .14
+    assert section.step(frame, 1.92, .14, 1.1)[1] == .07
+    assert section.step(frame, 2.64, .07, 1.2)[:2] == ('brake_hold', 0.)
+
+
+def test_small_clipped_red_led():
+    from autorace_67.start import _light
+    frame = np.zeros((480, 640, 3), np.uint8)
+    frame[175:179,154:158] = (30, 35, 100)
+    frame[176:178,155:157] = 245
+    assert _light(frame, (.21, .33, .28, .425)) == (True, None)
+
+
+def test_measured_zone_configuration():
+    with pytest.raises(ValueError):
+        StartSection(zone_start_m=2.2, zone_end_m=2.)
+    section = StartSection(zone_start_m=2., zone_end_m=2.2)
+    start(section)
+    assert section.brake_at_m == pytest.approx(2.02)
+    for i in range(4, 25):
+        state, _, _ = section.step(None, 2.08, 0., i/10)
+    assert state == 'brake_complete'
+
+@pytest.mark.parametrize('x,y', [(95,177),(180,184),(90,223)])
+def test_track_signal_positions(x,y):
+    s=StartSection(stop_frames=3)
+    s.track_signal=True
+    for i in range(10):
+        f=np.full((480,640,3),200,np.uint8)
+        f[y-30:y+13,x-14:x+14]=25
+        red=3<=i<6
+        cv2.circle(f,(x,y-15 if red else y),5,RED if red else GREEN,-1)
+        if i==6:
+            cv2.circle(f,(x,y-15),5,RED,-1)
+        assert s.step(f,0,0,i/15)[0]==('sprint' if i==9 else 'wait_green')
+
+
+def test_tiny_stop_core_and_distractor():
+    s=StartSection(stop_frames=3)
+    s.track_signal=True
+    for i in range(9):
+        f=np.full((480,640,3),195,np.uint8)
+        f[150:195,92:125]=35
+        cv2.circle(f,(172,136),5,RED,-1)
+        y=[165,173,181][i//3]
+        cv2.circle(f,(108,y),4,[RED,AMBER,GREEN][i//3],-1)
+        cv2.circle(f,(108,y),1,(255,255,255),-1)
+        assert s.step(f,0,0,i/30)[0]==('sprint' if i==8 else 'wait_green')

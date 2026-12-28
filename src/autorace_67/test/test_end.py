@@ -96,3 +96,24 @@ def test_odometry_confirms_second_hairpin_even_across_angle_wrap():
     assert result[0] == 'FINISH_CROSS'
     assert section.step(scene(), 7.56, 0.08, 1.1, DRIVE)[0] == 'FINISH_CROSS'
     assert section.step(scene(), 7.59, 0.08, 1.2, DRIVE)[0] == 'FINISH_STOP'
+
+
+def test_dark_bar_veto_including_return_at_distance_boundary():
+    from autorace_67.end import _bar_across_lane
+    section = EndSection(gate_bar_check=True)
+    open_gate(section)
+    img = np.full((240, 320, 3), 190, np.uint8)
+    img[111:127, 80:300] = (20, 26, 38)
+    img[92:112, 130:146] = (15, 18, 230)
+    assert _bar_across_lane(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
+    assert section.step(img, 5.86, .09, .4, DRIVE)[:3] == ('GATE_WAIT', 0., 0.)
+    for i in range(8):
+        assert section.step(img, 5.86, 0., .5+i*.1, DRIVE)[1] == 0.
+
+
+def test_gate_background_cannot_open_passage():
+    section = EndSection(gate_bar_check=True)
+    section.step(scene(arm='closed', line=True), 0., 0., 0., DRIVE)
+    for i in range(1, 7):
+        img = scene(arm='raised', wrong_pivot=True) if i < 4 else scene()
+        assert section.step(img, 0., 0., i/10, DRIVE)[:3] == ('GATE_WAIT', 0., 0.)

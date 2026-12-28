@@ -39,7 +39,7 @@ class Travel:
 
 class Race:
     def __init__(self, start, middle, end, *, construction_after_m=0.0,
-                 construction_lateral_m=None):
+                 construction_lateral_m=None, parking_timeout_s=25.):
         self.start = start
         self.middle = middle
         self.end = end
@@ -53,6 +53,10 @@ class Race:
         self.origin_pose = None
         self.green_time = None
         self.parking_start_path = None
+        if not isfinite(parking_timeout_s) or parking_timeout_s <= 0:
+            raise ValueError('Invalid parking timeout')
+        self.parking_timeout_s = parking_timeout_s
+        self.parking_started = None
 
     def step(self, frame, scan, travel, now, lane, steer, scan_yaw=0.0):
         if self.origin is None:
@@ -89,10 +93,13 @@ class Race:
             if self.stage == 'parking_search':
                 if self.parking_start_path is None:
                     self.parking_start_path = path
-                elif self.middle.construction_slots and path - self.parking_start_path >= 4.0:
+                    self.parking_started = now
+                elif (path - self.parking_start_path >= 4.0
+                      or now - self.parking_started >= self.parking_timeout_s):
                     # Continue towards the gate if neither bay was confirmed before passing it.
                     self.stage = 'parking_skipped'
                     self.section = 'end'
+                    return 0., 0.
             if complete:
                 self.section = 'end'
         else:

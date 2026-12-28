@@ -1,0 +1,12 @@
+# Keep verified release bytes intact on checkout.
+*.csv -text
+*.pdf binary
+*.jpg binary
+*.png binary
+*.html -diff
+*.sh text eol=lf
+*.command text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+SHA256SUMS text eol=lf

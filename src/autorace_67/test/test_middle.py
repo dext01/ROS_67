@@ -77,6 +77,7 @@ def test_close_blocks_with_odometry_offset_and_front_watchdog(first):
     pose = (*world(road, -0.8, 0.0), road[2])
     for i in range(800):
         image, _ = environment(pose, boxes=boxes)
+        image[image[:, :, 2] == 255] = 225
         lidar_pose = (*world(pose, -0.13, 0.0), pose[2])
         _, ranges = environment(lidar_pose, boxes=boxes)
         stage, v, w, _ = controller.step(image, ranges, -pi, INC, pose, 0.0,
@@ -172,3 +173,22 @@ def test_parking_axis_recovers_centre_and_heading_with_one_visible_border(offset
     cv2.fillConvexPoly(frame, np.asarray(xy, np.int32), (100, 67, 25))
     result = parking_axis(frame, HFOV, pitch, 0.065)
     assert result == pytest.approx((offset, yaw), abs=0.07)
+
+
+def test_dashed_bay_needs_confirmation_and_occupied_marker():
+    from autorace_67.middle import parking_mouth
+    frame = np.full((480, 640, 3), 55, np.uint8)
+    frame[220:268, :25] = (185, 92, 42)
+    for x, y, w, h in [(89, 242, 32, 6), (142, 230, 45, 6), (175, 224, 12, 3)]:
+        frame[y:y+h, x:x+w] = 220
+    assert parking_mouth(frame, HFOV, .20, .065) == []
+    frame[220:268, :141] = (185, 92, 42)
+    frame[242:248, 89:121] = 220
+    section = MiddleSection(camera_pitch_deg=11.459, camera_x=.065, parking_dividers=True)
+    pose = (0., 0., 0.)
+    section.observe_cells(frame, pose)
+    assert not section.cells
+    section.observe_cells(frame, pose)
+    assert len(section.cells) == 2
+    section.stage = 'parking_search'
+    assert section.step(frame, np.full(720, np.inf), -pi, INC, pose, 0., .1, (.1, 0.))[1:3] == (0., 0.)

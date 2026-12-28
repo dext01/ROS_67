@@ -109,3 +109,17 @@ def test_bump_limit_preserves_curvature_and_stops_on_lane_loss():
         assert race.step(None, None, travel, 30.2, slow, None) == slow
     travel.distance = 5.56
     assert race.step(None, None, travel, 40.0, lane, None) == lane
+
+
+@pytest.mark.parametrize('elapsed, distance', [(25., 0.), (8., 4.)])
+def test_unresolved_parking_search_is_bounded_even_without_slots(elapsed, distance):
+    middle = Mock(construction_slots=())
+    middle.step.return_value = ('parking_search', .1, 0., False)
+    race = Race(Mock(), middle, Mock())
+    race.section = 'middle'
+    travel = Travel()
+    scan = SimpleNamespace(ranges=[], angle_min=0., angle_increment=.1)
+    race.step(None, scan, travel, 0., (.1, 0.), None)
+    travel.distance = distance
+    assert race.step(None, scan, travel, elapsed, (.1, 0.), None) == (0., 0.)
+    assert (race.stage, race.section) == ('parking_skipped', 'end')

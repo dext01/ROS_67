@@ -7,12 +7,19 @@ import cv2
 import numpy as np
 
 
-def _arm_stripes(hsv, white, pivot):
+def _arm_stripes(hsv, white, pivot, *, restrict=False):
     """Match coloured stripes with a white stripe between them on the same axis."""
     height, width = white.shape
     red = (((hsv[:, :, 0] <= 12) | (hsv[:, :, 0] >= 170))
            & (hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 85)).astype(np.uint8)
     red[int(0.82 * height):] = 0
+    if restrict:
+        # Keep the boom corridor and the region above its right hinge.
+        red[:, :int(.15*width)] = 0
+        red[:, int(.88*width):] = 0
+        red[:int(.30*height), :int(.45*width)] = 0
+        if pivot is None:
+            red[:int(.30*height)] = 0
     contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     points = []
     for c in contours:
@@ -46,6 +53,28 @@ def _arm_stripes(hsv, white, pivot):
                     and abs(lower[1] / height - pivot[1]) < 0.10):
                 raised = True
     return closed, raised
+
+
+def _bar_across_lane(hsv):
+    """A dark crossbar beside a striped flag vetoes passage, never grants it."""
+    h, w = hsv.shape[:2]
+    red = ((hsv[:, :, 0] < 12) | (hsv[:, :, 0] > 167)) & (hsv[:, :, 1] > 88) & (hsv[:, :, 2] > 98)
+    dark = (hsv[:, :, 2] < 96).astype(np.uint8)
+    # Require a broad dark band lighter above AND below, not just dark asphalt.
+    lo, hi = int(.32*h), int(.76*h)
+    left, right = int(.39*w), int(.61*w)
+    stripe = dark[:, left:right].mean(axis=1)
+    # At short range only the right half of the arm may remain in view.
+    near = dark[:, w//2:int(.86*w)].mean(axis=1)
+    gap = max(3, int(.065*h))
+    for y in range(lo, hi):
+        if (near[y] > .90 and min(near[y-gap], near[y+gap]) < .55
+                and red[y-2*gap:y+gap, int(.28*w):int(.53*w)].sum() > .003*w*h):
+            return True
+        if (stripe[y] > .82 and stripe[y-gap] < .55 and stripe[y+gap] < .55
+                and red[y-gap:y+gap, int(.20*w):int(.8*w)].sum() > .00035*w*h):
+            return True
+    return False
 
 
 def _stop_line(white, near_y):
@@ -86,12 +115,13 @@ def _finish_checks(white, near_y):
 
 class EndSection:
     def __init__(self, *, stop_line_y=0.63, finish_y=0.56,
-                 finish_min_m=0.85, finish_roll_m=0.48):
+                 finish_min_m=0.85, finish_roll_m=0.48, gate_bar_check=False):
         """Row thresholds are frame fractions. Distances are wheel odometry metres."""
         if not (0 < stop_line_y < 0.95 and 0 < finish_y < 0.95
                 and isfinite(finish_min_m) and finish_min_m > 0
                 and isfinite(finish_roll_m) and finish_roll_m > 0):
             raise ValueError('Invalid gate/finish calibration')
+        self.gate_bar_check = gate_bar_check
         self.stop_line_y = stop_line_y
         self.finish_y = finish_y
         self.finish_min_m = finish_min_m
@@ -133,18 +163,25 @@ class EndSection:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         white = ((hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 160)).astype(np.uint8)
         if self.stage in ('GATE_APPROACH', 'GATE_WAIT', 'GATE_PASS'):
-            closed, raised = _arm_stripes(hsv, white, self.pivot)
+            closed, raised = _arm_stripes(hsv, white, self.pivot, restrict=self.gate_bar_check)
+            if self.gate_bar_check and _bar_across_lane(hsv):
+                self.stage = 'GATE_WAIT'
+                self.open_samples = 0
+                if closed and abs(speed_mps) <= .015:
+                    self.pivot = closed
+                    self.closed_while_stopped = True
+                return self.stage, 0., 0., False
             if self.stage == 'GATE_APPROACH':
                 # If the arm dominates the view, stop even with a worn stop line.
                 if _stop_line(white, self.stop_line_y) or (closed and closed[1] > 0.70):
                     self.stage = 'GATE_WAIT'
             if self.stage == 'GATE_PASS':
-                if path_m - self.gate_path >= 0.85:
-                    self.stage = 'FINISH_APPROACH'
-                elif closed:
+                if closed:
                     self.stage = 'GATE_WAIT'
                     self.closed_while_stopped = False
                     self.open_samples = 0
+                elif path_m - self.gate_path >= 0.85:
+                    self.stage = 'FINISH_APPROACH'
             if self.stage == 'GATE_WAIT':
                 if closed and abs(speed_mps) <= 0.015:
                     self.pivot = closed

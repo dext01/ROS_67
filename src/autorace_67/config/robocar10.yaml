@@ -1,0 +1,36 @@
+# Robocar 10, 640x480, start straight and full track profile in room 412.
+# For the very first slow 1-meter bench roll you may temporarily lower:
+#   target_speed: 0.06, sprint_mps: 0.06, max_turn: 0.30, max_linear_mps: 0.10, max_angular_rps: 0.35
+lane_control:
+  ros__parameters:
+    bibika_track: true
+    paired_tapes: true
+    paired_single_fallback: true
+    manage_runtime: true
+    yellow_low: [7, 42, 145]
+    yellow_high: [35, 255, 255]
+    white_low: [0, 0, 162]
+    white_high: [179, 55, 255]
+    tape_horizon_480: 195.0
+    light_roi: [0.115, 0.310, 0.210, 0.510]
+    # Сторона светофора по ходу движения: left, right или both. 26.12 в аудитории 412
+    # он стоял слева. В регламенте написано «справа». Посмотрите на трассу перед заездом.
+    light_side: left
+    visual_brake: true
+    zone_start_m: 2.54
+    zone_end_m: 2.90
+    parking_timeout_s: 25.0
+    # Start looking before the first block. Positions are confirmed by /scan.
+    construction_after_m: 5.9
+    lidar_construction: true
+    construction_slots: [-1.23, -0.74, -0.25]
+    parking_dividers: true
+    gate_bar_check: true
+    stop_frames: 3
+    lane_lost_frames: 8
+    target_speed: 0.12
+    sprint_mps: 0.30
+    max_turn: 0.75
+    max_linear_mps: 0.30
+    max_angular_rps: 0.85
+    operator_timeout_s: 1.2
