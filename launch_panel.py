@@ -27,7 +27,9 @@ if ! cd "$HOME/robocar10-releases/current" || [ ! -f install/setup.bash ] || [ !
   exit 23
 fi
 release=$(sha256sum SHA256SUMS | cut -d" " -f1)
-if [ "$release" != 289b4629de9a1467f3dab8a13b3dff444e474c5e1371d8009381bedfdbd34b54 ]; then
+# The two manifests differ only in README.md (track release and repository).
+if [ "$release" != 289b4629de9a1467f3dab8a13b3dff444e474c5e1371d8009381bedfdbd34b54 ] &&
+   [ "$release" != 34bc9335725a8c328b505f1a44c14ffd9be7b4120a2998279b63ba03b210d3fb ]; then
   echo "На №10 другая сборка. Используйте пульт из её комплекта."
   exit 24
 fi
