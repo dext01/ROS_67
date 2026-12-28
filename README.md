@@ -2,7 +2,7 @@
 
 **ROS_67 · Новосибирский государственный университет**
 
-[Скачать презентацию и речи](https://github.com/dext01/ROS_67/archive/refs/heads/docs/presentation.zip) · [Сборка для робота](https://github.com/dext01/ROS_67/tree/release/robocar10) · [Запуск в Gazebo](SIMULATION.md) · [Результаты симуляции](evidence/gazebo/full-cycle/README.md)
+[Скачать презентацию и речи](https://github.com/dext01/ROS_67/archive/refs/heads/docs/presentation.zip) · [Скачать проект](https://github.com/dext01/ROS_67/archive/refs/heads/main.zip) · [Запуск в Gazebo](SIMULATION.md) · [Результаты симуляции](evidence/gazebo/full-cycle/README.md)
 
 Robocar №10 проходит трассу автономно. Камера видит разметку и сигналы, лидар измеряет расстояние до препятствий, а одометрия помогает закончить манёвр, когда ориентир уже скрылся за краем кадра. Оператор следит за заездом через локальный веб-пульт.
 
@@ -65,6 +65,8 @@ python3 tools/robocar_panel.py --demo --open --host 127.0.0.1 --port 8080
 
 <details>
 <summary><strong>Установка на подготовленную Orange Pi</strong></summary>
+
+Для установки возьмите ветку **main**. В неё включён файл [pytest.ini](pytest.ini), который указывает тестам путь к модулю пульта. Ветка [release/robocar10](https://github.com/dext01/ROS_67/tree/release/robocar10) хранит исходный манифест установленной версии.
 
 Установщик рассчитан на №10 с ROS 2 Lyrical, рабочим пространством `~/ardu_ws`, штатным `robocar_runtime`, драйверами камеры и лидара, `micro_ros_agent` и `tmux`. До установки остановите стек и заблокируйте тягу. Выполняйте команды из корня репозитория на Mac.
 
